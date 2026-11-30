@@ -1070,160 +1070,44 @@
         "hidden": false
       },
       {
-        "name": "proofOfIdentity",
-        "label": "PROOF OF IDENTITY",
-        "type": "select",
-        "options": [
-          "AADHAAR CARD ISSUED BY UIDAI",
-          "VOTER ID CARD",
-          "PASSPORT"
-        ],
-        "required": true,
-        "formType": "Form 93",
-        "hidden": false
-      },
-      {
-        "name": "sourceofincome",
-        "label": "Source of Income ",
-        "type": "select",
-        "placeholder": "",
-        "icon": "📝",
-        "required": true,
-        "hidden": false,
-        "formType": "Form 93",
-        "options": [
-          "Salary",
-          "Income from Business/Profession",
-          "Income from House Property",
-          "Capital Gains",
-          "Income from Other Sources",
-          "No Income"
-        ]
-      },
-      {
-        "name": "proofOfAddress",
-        "label": "PROOF OF ADDRESS",
-        "type": "select",
-        "options": [
-          "AADHAAR CARD ISSUED BY UIDAI",
-          "VOTER ID CARD",
-          "PASSPORT"
-        ],
-        "required": true,
-        "formType": "Form 93",
-        "hidden": false
-      },
-      {
-        "name": "photoUrl",
-        "label": "Upload Applicant Photo",
-        "type": "file",
-        "required": false,
-        "formType": "Form 93",
-        "hidden": false
-      },
-      {
-        "name": "signatureUrl",
-        "label": "Upload Applicant Signature",
-        "type": "file",
-        "required": false,
-        "formType": "Form 93",
-        "hidden": false
-      },
-      {
-        "name": "dateOfIncorporation",
-        "label": "DATE OF INCORPORATION / AGREEMENT / FORMATION (FORM 94)",
-        "type": "date",
-        "required": false,
-        "formType": "Form 94",
-        "hidden": false
-      },
-      {
-        "name": "entityName",
-        "label": "NAME OF FIRM / COMPANY / TRUST / ENTITY (FORM 94)",
-        "type": "text",
-        "placeholder": "NAME OF ENTITY / FIRM",
-        "required": false,
-        "formType": "Form 94",
-        "hidden": false
-      },
-      {
-        "name": "registrationNumber",
-        "label": "REGISTRATION NUMBER (IF ANY) (FORM 94)",
-        "type": "text",
-        "placeholder": "REGISTRATION NUMBER",
-        "required": false,
-        "formType": "Form 94",
-        "hidden": false
-      },
-      {
-        "name": "incomeSource",
-        "label": "SOURCE OF INCOME (FORM 94)",
-        "type": "select",
-        "options": [
-          "Income from Business/Profession",
-          "Salary",
-          "Capital Gains",
-          "Income from House Property",
-          "Income from Other Sources",
-          "No Income"
-        ],
-        "required": false,
-        "formType": "Form 94",
-        "hidden": false
-      },
-      {
-        "name": "proofOfIncorporation",
-        "label": "PROOF OF INCORPORATION / REGISTRATION (FORM 94)",
-        "type": "select",
-        "options": [
-          "CERTIFICATE OF INCORPORATION / REGISTRATION",
-          "PARTNERSHIP DEED",
-          "TRUST DEED / AGREEMENT",
-          "REGISTRATION CERTIFICATE"
-        ],
-        "required": false,
-        "formType": "Form 94",
-        "hidden": false
-      },
-      {
         "name": "commFlatNo",
-        "label": "OFFICE FLAT/DOOR/BLOCK NO (FORM 94)",
+        "label": "OFFICE FLAT/DOOR/BLOCK NO",
         "type": "text",
-        "placeholder": "OFFICE FLAT NO",
+        "placeholder": "OFFICE FLAT/DOOR/BLOCK NO",
         "required": false,
-        "formType": "Form 94",
+        "formType": "Both",
         "hidden": false
       },
       {
         "name": "commPremises",
-        "label": "OFFICE PREMISES/BUILDING/VILLAGE (FORM 94)",
+        "label": "OFFICE PREMISES/BUILDING/VILLAGE",
         "type": "text",
-        "placeholder": "OFFICE PREMISES",
+        "placeholder": "OFFICE PREMISES/BUILDING/VILLAGE",
         "required": false,
-        "formType": "Form 94",
+        "formType": "Both",
         "hidden": false
       },
       {
         "name": "commRoadStreet",
-        "label": "OFFICE ROAD/STREET/POST OFFICE (FORM 94)",
+        "label": "OFFICE ROAD/STREET/POST OFFICE",
         "type": "text",
-        "placeholder": "OFFICE ROAD STREET",
+        "placeholder": "OFFICE ROAD/STREET/POST OFFICE",
         "required": false,
-        "formType": "Form 94",
+        "formType": "Both",
         "hidden": false
       },
       {
         "name": "commAreaTaluka",
-        "label": "OFFICE AREA/TALUKA/SUB DIVISION (FORM 94)",
+        "label": "OFFICE AREA/TALUKA/SUB DIVISION",
         "type": "text",
-        "placeholder": "OFFICE AREA TALUKA",
+        "placeholder": "OFFICE AREA/TALUKA/SUB DIVISION",
         "required": false,
-        "formType": "Form 94",
+        "formType": "Both",
         "hidden": false
       },
       {
         "name": "commState",
-        "label": "OFFICE STATE (FORM 94)",
+        "label": "OFFICE STATE",
         "type": "select",
         "options": [
           "PLEASE SELECT",
@@ -1265,12 +1149,13 @@
           "WEST BENGAL"
         ],
         "required": false,
-        "formType": "Form 94",
-        "hidden": false
+        "formType": "Both",
+        "hidden": false,
+        "placeholder": "OFFICE STATE"
       },
       {
         "name": "commDistrict",
-        "label": "OFFICE TOWN/DISTRICT (FORM 94)",
+        "label": "OFFICE TOWN/DISTRICT",
         "type": "select",
         "options": [
           "SELECT",
@@ -2033,14 +1918,131 @@
           "ZUNHEBOTO"
         ],
         "required": false,
+        "formType": "Both",
+        "hidden": false,
+        "placeholder": "OFFICE TOWN/DISTRICT"
+      },
+      {
+        "name": "commPincode",
+        "label": "OFFICE PINCODE",
+        "type": "text",
+        "placeholder": "OFFICE PINCODE",
+        "required": false,
+        "formType": "Both",
+        "hidden": false
+      },
+      {
+        "name": "proofOfIdentity",
+        "label": "PROOF OF IDENTITY",
+        "type": "select",
+        "options": [
+          "AADHAAR CARD ISSUED BY UIDAI",
+          "VOTER ID CARD",
+          "PASSPORT"
+        ],
+        "required": true,
+        "formType": "Form 93",
+        "hidden": false
+      },
+      {
+        "name": "sourceofincome",
+        "label": "Source of Income ",
+        "type": "select",
+        "placeholder": "",
+        "icon": "📝",
+        "required": true,
+        "hidden": false,
+        "formType": "Form 93",
+        "options": [
+          "Salary",
+          "Income from Business/Profession",
+          "Income from House Property",
+          "Capital Gains",
+          "Income from Other Sources",
+          "No Income"
+        ]
+      },
+      {
+        "name": "proofOfAddress",
+        "label": "PROOF OF ADDRESS",
+        "type": "select",
+        "options": [
+          "AADHAAR CARD ISSUED BY UIDAI",
+          "VOTER ID CARD",
+          "PASSPORT"
+        ],
+        "required": true,
+        "formType": "Form 93",
+        "hidden": false
+      },
+      {
+        "name": "photoUrl",
+        "label": "Upload Applicant Photo",
+        "type": "file",
+        "required": false,
+        "formType": "Form 93",
+        "hidden": false
+      },
+      {
+        "name": "signatureUrl",
+        "label": "Upload Applicant Signature",
+        "type": "file",
+        "required": false,
+        "formType": "Form 93",
+        "hidden": false
+      },
+      {
+        "name": "dateOfIncorporation",
+        "label": "DATE OF INCORPORATION / AGREEMENT / FORMATION (FORM 94)",
+        "type": "date",
+        "required": false,
         "formType": "Form 94",
         "hidden": false
       },
       {
-        "name": "commPincode",
-        "label": "OFFICE PINCODE (FORM 94)",
+        "name": "entityName",
+        "label": "NAME OF FIRM / COMPANY / TRUST / ENTITY (FORM 94)",
         "type": "text",
-        "placeholder": "OFFICE PINCODE",
+        "placeholder": "NAME OF ENTITY / FIRM",
+        "required": false,
+        "formType": "Form 94",
+        "hidden": false
+      },
+      {
+        "name": "registrationNumber",
+        "label": "REGISTRATION NUMBER (IF ANY) (FORM 94)",
+        "type": "text",
+        "placeholder": "REGISTRATION NUMBER",
+        "required": false,
+        "formType": "Form 94",
+        "hidden": false
+      },
+      {
+        "name": "incomeSource",
+        "label": "SOURCE OF INCOME (FORM 94)",
+        "type": "select",
+        "options": [
+          "Income from Business/Profession",
+          "Salary",
+          "Capital Gains",
+          "Income from House Property",
+          "Income from Other Sources",
+          "No Income"
+        ],
+        "required": false,
+        "formType": "Form 94",
+        "hidden": false
+      },
+      {
+        "name": "proofOfIncorporation",
+        "label": "PROOF OF INCORPORATION / REGISTRATION (FORM 94)",
+        "type": "select",
+        "options": [
+          "CERTIFICATE OF INCORPORATION / REGISTRATION",
+          "PARTNERSHIP DEED",
+          "TRUST DEED / AGREEMENT",
+          "REGISTRATION CERTIFICATE"
+        ],
         "required": false,
         "formType": "Form 94",
         "hidden": false
@@ -4279,6 +4281,74 @@
         "hidden": false
       },
       {
+        "name": "officeFlatNo",
+        "label": "OFFICE FLAT / DOOR / BUILDING",
+        "type": "text",
+        "placeholder": "OFFICE FLAT / DOOR / BUILDING",
+        "required": false,
+        "formType": "Both"
+      },
+      {
+        "name": "officeRoadStreet",
+        "label": "OFFICE ROAD / STREET / BLOCK / SECTOR",
+        "type": "text",
+        "placeholder": "OFFICE ROAD / STREET / BLOCK / SECTOR",
+        "required": false,
+        "formType": "Both"
+      },
+      {
+        "name": "officePostOffice",
+        "label": "OFFICE POST OFFICE",
+        "type": "text",
+        "placeholder": "OFFICE POST OFFICE",
+        "required": false,
+        "formType": "Both"
+      },
+      {
+        "name": "officeAreaTaluka",
+        "label": "OFFICE AREA / LOCALITY / TOWN / CITY",
+        "type": "text",
+        "placeholder": "OFFICE AREA / LOCALITY / TOWN / CITY",
+        "required": false,
+        "formType": "Both"
+      },
+      {
+        "name": "officeState",
+        "label": "OFFICE STATE / UNION TERRITORY",
+        "type": "select",
+        "options": [
+          "PLEASE SELECT"
+        ],
+        "required": false,
+        "formType": "Both"
+      },
+      {
+        "name": "officeDistrict",
+        "label": "OFFICE DISTRICT",
+        "type": "select",
+        "options": [
+          "SELECT"
+        ],
+        "required": false,
+        "formType": "Both"
+      },
+      {
+        "name": "officeCountry",
+        "label": "OFFICE COUNTRY / REGION",
+        "type": "text",
+        "placeholder": "INDIA",
+        "required": false,
+        "formType": "Both"
+      },
+      {
+        "name": "officePincode",
+        "label": "OFFICE PIN / ZIP CODE",
+        "type": "text",
+        "placeholder": "OFFICE PIN / ZIP CODE",
+        "required": false,
+        "formType": "Both"
+      },
+      {
         "name": "proofOfIdentity",
         "label": "PROOF OF IDENTITY",
         "type": "select",
@@ -4292,7 +4362,7 @@
           "TRUST DEED",
           "LLP AGREEMENT"
         ],
-        "required": true,
+        "required": false,
         "formType": "Both",
         "hidden": false
       },
@@ -4308,7 +4378,7 @@
           "BANK STATEMENT",
           "REGISTRATION CERTIFICATE"
         ],
-        "required": true,
+        "required": false,
         "formType": "Both",
         "hidden": false
       },

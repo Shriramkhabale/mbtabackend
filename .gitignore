@@ -8,4 +8,13 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 uploads/temp/*
-!uploads/temp/.gitkeep
+!uploads/temp/.gitkeep
+uploads/customer_bills/*
+!uploads/customer_bills/.gitkeep
+uploads/customer_documents/*
+!uploads/customer_documents/.gitkeep
+uploads/support_tickets/*
+!uploads/support_tickets/.gitkeep
+*.zip
+build/
+src/_archive/

@@ -372,6 +372,28 @@ async function getNextTaskId(retailerId = 'MBTAR000010101') {
     return `${cleanId}-TSK${padded}`;
 }
 
+/**
+ * Generates an atomic sequential Support Ticket ID
+ * Format: TKT-YYYYMMDD-XXXX (e.g. TKT-20261125-0001)
+ */
+async function getNextTicketId() {
+    const today = new Date();
+    const yyyy = today.getFullYear();
+    const mm = String(today.getMonth() + 1).padStart(2, '0');
+    const dd = String(today.getDate()).padStart(2, '0');
+    const datePrefix = `${yyyy}${mm}${dd}`;
+    const counterId = `ticket_id_${datePrefix}`;
+
+    let res = await Counter.findOneAndUpdate(
+        { _id: counterId },
+        { $inc: { seq: 1 } },
+        { returnDocument: 'after', upsert: true }
+    );
+
+    const padded = String(res.seq).padStart(4, '0');
+    return `TKT-${datePrefix}-${padded}`;
+}
+
 module.exports = {
     Counter,
     getNextRetailerUid,
@@ -387,5 +409,6 @@ module.exports = {
     getNextExpenseId,
     getNextRetailerEmployeeUid,
     getNextTaskId,
+    getNextTicketId,
     rollbackSequence
 };

@@ -180,7 +180,7 @@ const getProviderStatusFields = (payload) => {
     Object.entries(value).forEach(([key, child]) => {
       const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
       if (statusKeys.has(normalizedKey) &&
-          (typeof child === 'string' || typeof child === 'number')) {
+        (typeof child === 'string' || typeof child === 'number')) {
         fields.push({ key, value: String(child).trim() });
       } else if (child && typeof child === 'object') {
         visit(child);
@@ -238,7 +238,8 @@ const getProviderAcknowledgementNumber = (payload) => {
     'acknowledgmentnumber',
     'nsdackno',
     'nsdlackno',
-    'panackno'
+    'panackno',
+    'NsdlAckNo',
   ]);
   let acknowledgementNumber = '';
   const visit = (value) => {
@@ -246,7 +247,7 @@ const getProviderAcknowledgementNumber = (payload) => {
     Object.entries(value).forEach(([key, child]) => {
       const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
       if (acknowledgementKeys.has(normalizedKey) &&
-          (typeof child === 'string' || typeof child === 'number')) {
+        (typeof child === 'string' || typeof child === 'number')) {
         const candidate = String(child).replace(/[\u0000-\u001f\u007f]/g, '').trim();
         if (candidate && candidate.length <= 100) acknowledgementNumber = candidate;
       } else if (child && typeof child === 'object') {
@@ -354,8 +355,8 @@ router.post('/start', (req, res, next) => retailerCors(req, res, next), jsonPars
   const config = getEtdsConfig();
   const missing = getMissingConfig(config);
   if (missing.length || !validateHttpsUrl(config.redirectUrl, '/api/etds/callback') ||
-      !validateHttpsUrl(config.frontendResultUrl, '/etds-result') ||
-      Buffer.byteLength(String(config.aesKey || ''), 'utf8') !== 32) {
+    !validateHttpsUrl(config.frontendResultUrl, '/etds-result') ||
+    Buffer.byteLength(String(config.aesKey || ''), 'utf8') !== 32) {
     return res.status(503).json({
       success: false,
       message: 'The E-PAN provider is not fully configured. No provider request was sent and no wallet fee was deducted.'
@@ -398,8 +399,8 @@ router.post('/start', (req, res, next) => retailerCors(req, res, next), jsonPars
   if (!dobParts) return res.status(400).json({ success: false, message: 'Please provide a valid date of birth.' });
   const date = new Date(Date.UTC(Number(dobParts[1]), Number(dobParts[2]) - 1, Number(dobParts[3])));
   if (date.getUTCFullYear() !== Number(dobParts[1]) ||
-      date.getUTCMonth() !== Number(dobParts[2]) - 1 ||
-      date.getUTCDate() !== Number(dobParts[3])) {
+    date.getUTCMonth() !== Number(dobParts[2]) - 1 ||
+    date.getUTCDate() !== Number(dobParts[3])) {
     return res.status(400).json({ success: false, message: 'Please provide a valid date of birth.' });
   }
   if (!/^\d{10}$/.test(mobileNumber)) {
@@ -485,6 +486,8 @@ router.post('/start', (req, res, next) => retailerCors(req, res, next), jsonPars
       panNumber,
       feeAmount,
       ackNumber: acknowledgementNumber,
+      tid: transactionId,
+      nsdlAckNo: '',
       status: 'Submitted',
       details: {
         title,
@@ -635,9 +638,23 @@ router.post('/callback', applyCallbackRateLimit, (req, res, next) => {
         if (providerAcknowledgementNumber) {
           await transaction.save({ session });
           const application = await PanCardApplication.findById(transaction.applicationId).session(session);
-          if (application && !application.nsdlReceiptNumber) {
-            application.nsdlReceiptNumber = providerAcknowledgementNumber;
-            await application.save({ session });
+          if (application) {
+            let appChanged = false;
+            if (!application.nsdlReceiptNumber) {
+              application.nsdlReceiptNumber = providerAcknowledgementNumber;
+              appChanged = true;
+            }
+            if (!application.nsdlAckNo) {
+              application.nsdlAckNo = providerAcknowledgementNumber;
+              appChanged = true;
+            }
+            if (!application.tid && transaction.tid) {
+              application.tid = transaction.tid;
+              appChanged = true;
+            }
+            if (appChanged) {
+              await application.save({ session });
+            }
           }
         }
         return;
@@ -675,6 +692,10 @@ router.post('/callback', applyCallbackRateLimit, (req, res, next) => {
         application.status = 'Completed';
         if (providerAcknowledgementNumber) {
           application.nsdlReceiptNumber = providerAcknowledgementNumber;
+          application.nsdlAckNo = providerAcknowledgementNumber;
+        }
+        if (transaction.tid && !application.tid) {
+          application.tid = transaction.tid;
         }
         await application.save({ session });
         transaction.status = 'success';
@@ -694,8 +715,9 @@ router.post('/callback', applyCallbackRateLimit, (req, res, next) => {
         {
           status: applicationStatus,
           ...(providerAcknowledgementNumber
-            ? { nsdlReceiptNumber: providerAcknowledgementNumber }
+            ? { nsdlReceiptNumber: providerAcknowledgementNumber, nsdlAckNo: providerAcknowledgementNumber }
             : {}),
+          ...(transaction.tid ? { tid: transaction.tid } : {}),
           ...(callbackStatus === 'failed'
             ? { remarks: providerMessage || 'The provider could not complete this PAN request.' }
             : {})

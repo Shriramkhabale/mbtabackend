@@ -733,10 +733,10 @@ const PanCardView = ({ currentUser, walletBalance = 0, onClose, theme: propTheme
 
     const confirmRes = await Swal.fire({
       title: 'Delete Application?',
-      text: `Are you sure you want to delete application ${app.ackNumber}? Fee ₹${app.feeAmount || 107} will be refunded to your wallet.`,
+      text: `Are you sure you want to delete application ${app.ackNumber}?`,
       icon: 'warning',
       showCancelButton: true,
-      confirmButtonText: 'Yes, Delete & Refund Fee',
+      confirmButtonText: 'Yes, Delete',
       cancelButtonText: 'Cancel',
       confirmButtonColor: '#ef4444',
       cancelButtonColor: '#64748b'
@@ -2866,7 +2866,7 @@ const PanCardView = ({ currentUser, walletBalance = 0, onClose, theme: propTheme
                                         transition: 'all 0.15s ease',
                                         whiteSpace: 'nowrap'
                                       }}
-                                      title="Delete application and get instant wallet refund"
+                                      title="Delete application"
                                     >
                                       <span>🗑️</span>
                                     </button>

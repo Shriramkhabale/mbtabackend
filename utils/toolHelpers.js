@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const TEMP_DIR = path.join(__dirname, '..', 'uploads', 'temp');
 
@@ -25,7 +25,16 @@ function ensureTempDir() {
  */
 function getPythonExecutable() {
   if (process.env.PYTHON_BIN && process.env.PYTHON_BIN.trim()) {
-    return process.env.PYTHON_BIN.trim();
+    const customBin = process.env.PYTHON_BIN.trim();
+    if (customBin === 'python' || customBin === 'python3') {
+      return customBin;
+    }
+    if (fs.existsSync(customBin)) {
+      try {
+        const testRes = spawnSync(customBin, ['-c', 'import sys'], { timeout: 1500 });
+        if (testRes.status === 0) return customBin;
+      } catch (e) {}
+    }
   }
   if (process.env.VIRTUAL_ENV) {
     const venvBin = process.platform === 'win32'
@@ -40,7 +49,12 @@ function getPythonExecutable() {
   for (const venvName of ['.venv', 'venv']) {
     const localPython = path.join(backendDir, venvName, venvInterpreter);
     if (fs.existsSync(localPython)) {
-      return localPython;
+      try {
+        const testRes = spawnSync(localPython, ['-c', 'import sys'], { timeout: 1500 });
+        if (testRes.status === 0) {
+          return localPython;
+        }
+      } catch (e) {}
     }
   }
   return process.platform === 'win32' ? 'python' : 'python3';
