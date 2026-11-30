@@ -19,6 +19,8 @@ const panCardApplicationSchema = new mongoose.Schema({
     signatureUrl: { type: String, default: '' },
     feeAmount: { type: Number, default: 107 },
     ackNumber: { type: String, required: true },
+    tid: { type: String, default: '' },
+    nsdlAckNo: { type: String, default: '' },
     status: { type: String, default: 'Submitted' },
     remarks: { type: String, default: '' },
     adminRemarks: { type: String, default: '' },

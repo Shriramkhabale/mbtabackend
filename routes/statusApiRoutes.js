@@ -27,10 +27,6 @@ const STATUS_API_SERVICES = {
     label: 'India Post Tracking',
     url: 'https://api.dhboss.com/apicall/indiapost/'
   },
-  mobile_number_plans: {
-    label: 'Mobile Number Recharge Plans',
-    url: 'https://api.dhboss.com/apicall/mobile_number_plans/'
-  },
   pro_pan_verification: {
     label: 'Pro PAN Verification by PAN Number',
     url: 'https://api.dhboss.com/apicall/pro_pan_verification/'

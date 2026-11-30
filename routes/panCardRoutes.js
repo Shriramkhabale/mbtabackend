@@ -1,12 +1,37 @@
 const express = require('express');
 const router = express.Router();
 const https = require('https');
+const fs = require('fs');
+const multer = require('multer');
+const { spawn } = require('child_process');
 const PanCardApplication = require('../models/PanCardApplication');
+const EtdsTransaction = require('../models/EtdsTransaction');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
 const path = require('path');
 const { cloudinary } = require('../cloudinaryConfig');
 const { notifyAdmin, notifyRetailer } = require('../socket/notificationService');
+const { getPythonExecutable } = require('../utils/toolHelpers');
+
+// Configure isolated temp storage for Photo & PDF Reducer
+const REDUCER_TEMP_DIR = path.join(__dirname, '..', 'uploads', 'temp', 'reducer');
+if (!fs.existsSync(REDUCER_TEMP_DIR)) {
+  fs.mkdirSync(REDUCER_TEMP_DIR, { recursive: true });
+}
+
+const reducerStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, REDUCER_TEMP_DIR),
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const safeBase = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+    cb(null, `red_${Date.now()}_${Math.random().toString(36).substring(2, 8)}_${safeBase}${ext}`);
+  }
+});
+
+const reducerUpload = multer({
+  storage: reducerStorage,
+  limits: { fileSize: 40 * 1024 * 1024 } // 40 MB max input file size
+});
 
 const DISABLED_ETDS_TAB_IDS = new Set([
   'epan_kyc',
@@ -92,7 +117,6 @@ const migrateLegacyPanDocuments = async (application) => {
   return application;
 };
 
-const fs = require('fs');
 const panConfigFile = path.join(__dirname, '..', 'panTabsConfig.json');
 
 const defaultPanTabsConfig = [
@@ -130,6 +154,13 @@ const defaultPanTabsConfig = [
       { name: 'state', label: 'STATE', type: 'select', options: ['PLEASE SELECT', 'MAHARASHTRA', 'KARNATAKA', 'GUJARAT', 'DELHI', 'UTTAR PRADESH', 'MADHYA PRADESH', 'TAMIL NADU'], required: true, hidden: false, formType: 'Form 93' },
       { name: 'district', label: 'TOWN/DISTRICT', type: 'select', options: ['SELECT', 'MUMBAI', 'PUNE', 'NAGPUR', 'THANE', 'BANGALORE', 'KOLHAPUR'], required: true, hidden: false, formType: 'Form 93' },
       { name: 'pincode', label: 'PINCODE', type: 'text', placeholder: 'PINCODE', required: true, hidden: false, formType: 'Form 93' },
+      { name: 'commFlatNo', label: 'OFFICE FLAT/DOOR/BLOCK NO', type: 'text', placeholder: 'OFFICE FLAT NO', required: false, hidden: false, formType: 'Both' },
+      { name: 'commPremises', label: 'OFFICE PREMISES/BUILDING/VILLAGE', type: 'text', placeholder: 'OFFICE PREMISES', required: false, hidden: false, formType: 'Both' },
+      { name: 'commRoadStreet', label: 'OFFICE ROAD/STREET/POST OFFICE', type: 'text', placeholder: 'OFFICE ROAD STREET', required: false, hidden: false, formType: 'Both' },
+      { name: 'commAreaTaluka', label: 'OFFICE AREA/TALUKA/SUB DIVISION', type: 'text', placeholder: 'OFFICE AREA TALUKA', required: false, hidden: false, formType: 'Both' },
+      { name: 'commState', label: 'OFFICE STATE', type: 'select', options: ['PLEASE SELECT', 'MAHARASHTRA', 'KARNATAKA', 'GUJARAT', 'DELHI', 'UTTAR PRADESH', 'MADHYA PRADESH', 'TAMIL NADU'], required: false, hidden: false, formType: 'Both' },
+      { name: 'commDistrict', label: 'OFFICE TOWN/DISTRICT', type: 'select', options: ['SELECT', 'MUMBAI', 'PUNE', 'NAGPUR', 'THANE', 'BANGALORE', 'KOLHAPUR'], required: false, hidden: false, formType: 'Both' },
+      { name: 'commPincode', label: 'OFFICE PINCODE', type: 'text', placeholder: 'OFFICE PINCODE', required: false, hidden: false, formType: 'Both' },
       { name: 'proofOfIdentity', label: 'PROOF OF IDENTITY', type: 'select', options: ['AADHAAR CARD ISSUED BY THE UNIQUE IDENTIFICATION AUTHORITY OF INDIA', 'VOTER ID CARD', 'PASSPORT', 'DRIVING LICENSE'], required: true, hidden: false, formType: 'Form 93' },
       { name: 'proofOfAddress', label: 'PROOF OF ADDRESS', type: 'select', options: ['AADHAAR CARD ISSUED BY THE UNIQUE IDENTIFICATION AUTHORITY OF INDIA', 'VOTER ID CARD', 'PASSPORT', 'ELECTRICITY BILL'], required: true, hidden: false, formType: 'Form 93' },
       { name: 'photoUrl', label: 'Upload Applicant Photo', type: 'file', required: false, hidden: false, formType: 'Form 93' },
@@ -305,6 +336,10 @@ router.get('/tabs', (req, res) => {
     fields: (tab.fields || []).map(f => {
       if (f.name === 'state') return { ...f, label: (f.label && f.label !== 'state') ? f.label : 'STATE' };
       if (f.name === 'district') return { ...f, label: (f.label && f.label !== 'district') ? f.label : 'TOWN/DISTRICT' };
+      if (f.name && (f.name.startsWith('comm') || f.name.startsWith('office'))) {
+        const cleanLabel = f.label ? f.label.replace(/\s*\(FORM 94\)/gi, '').trim() : f.label;
+        return { ...f, label: cleanLabel, formType: 'Both' };
+      }
       return f;
     })
   }));
@@ -641,8 +676,26 @@ router.get('/stats', async (req, res) => {
 // GET all PAN applications for Admin
 router.get('/all', async (req, res) => {
   try {
-    const applications = await PanCardApplication.find().sort({ createdAt: -1 });
-    res.json({ success: true, applications });
+    const applications = await PanCardApplication.find().sort({ createdAt: -1 }).lean();
+    const appIds = applications.map(a => a._id);
+    const etdsList = await EtdsTransaction.find({ applicationId: { $in: appIds } }).select('applicationId tid providerAcknowledgementNumber').lean();
+    const etdsMap = new Map();
+    etdsList.forEach(e => {
+      if (e.applicationId) etdsMap.set(e.applicationId.toString(), e);
+    });
+
+    const enriched = applications.map(app => {
+      const etds = etdsMap.get(app._id.toString());
+      const tid = app.tid || etds?.tid || app.details?.tid || '';
+      const nsdlAckNo = app.nsdlAckNo || etds?.providerAcknowledgementNumber || app.nsdlReceiptNumber || app.details?.NsdlAckNo || app.details?.nsdlAckNo || '';
+      return {
+        ...app,
+        tid,
+        nsdlAckNo
+      };
+    });
+
+    res.json({ success: true, applications: enriched });
   } catch (error) {
     console.error('Error fetching all PAN applications:', error);
     res.status(500).json({ success: false, message: error.message });
@@ -650,11 +703,10 @@ router.get('/all', async (req, res) => {
 });
 
 // PUT update status, remarks and receipt of a PAN application (Admin)
-// PUT update status, remarks and receipt of a PAN application (Admin)
 router.put('/status/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const { status, adminRemarks, receiptUrl, nsdlReceiptNumber, actorRole, isRefundNeeded } = req.body;
+    const { status, adminRemarks, receiptUrl, nsdlReceiptNumber, nsdlAckNo, tid, actorRole, isRefundNeeded } = req.body;
 
     const application = await PanCardApplication.findById(id);
     if (!application) {
@@ -663,7 +715,14 @@ router.put('/status/:id', async (req, res) => {
 
     if (status) application.status = status;
     if (adminRemarks !== undefined) application.adminRemarks = adminRemarks;
-    if (nsdlReceiptNumber !== undefined) application.nsdlReceiptNumber = nsdlReceiptNumber;
+    if (nsdlReceiptNumber !== undefined) {
+      application.nsdlReceiptNumber = nsdlReceiptNumber;
+      if (!application.nsdlAckNo && nsdlReceiptNumber) {
+        application.nsdlAckNo = nsdlReceiptNumber;
+      }
+    }
+    if (nsdlAckNo !== undefined) application.nsdlAckNo = nsdlAckNo;
+    if (tid !== undefined) application.tid = tid;
 
     let refundMsg = '';
     // Auto-refund fee to retailer wallet if status is set to Rejected and not previously refunded
@@ -744,46 +803,21 @@ router.delete('/application/:id', async (req, res) => {
     }
 
     const currentStatus = (application.status || 'Submitted').toLowerCase();
-    const isApprovedOrCompleted = currentStatus === 'approved' || currentStatus === 'completed';
+    const isApprovedOrCompleted = currentStatus === 'approved' || currentStatus === 'completed' || currentStatus === 'success';
 
     // Retailer CANNOT delete if approved/completed by admin!
     if (role !== 'admin' && isApprovedOrCompleted) {
       return res.status(403).json({
         success: false,
-        message: 'This PAN application has already been approved by Admin and cannot be deleted or removed.'
+        message: 'This PAN application has already been completed successfully and cannot be deleted or removed.'
       });
-    }
-
-    let refundNotice = '';
-    // Refund fee to retailer if retailer deletes their pending/unapproved submission
-    if (role !== 'admin' && !application.isRefunded && !isApprovedOrCompleted) {
-      const user = await User.findOne({ userId: { $regex: new RegExp(`^${application.userId || userId}$`, 'i') } });
-      if (user) {
-        const refundAmt = application.feeAmount || 107;
-        const balanceBefore = user.walletBalance;
-        user.walletBalance += refundAmt;
-        await user.save();
-
-        const refundTx = new WalletTransaction({
-          userId: user.userId,
-          transactionType: 'Credit',
-          amount: refundAmt,
-          balanceBefore,
-          balanceAfter: user.walletBalance,
-          description: `Refund for Cancelled PAN Application (${application.ackNumber})`,
-          referenceNumber: `CAN-${application.ackNumber}`,
-          status: 'Success'
-        });
-        await refundTx.save();
-        refundNotice = ` Fee of ₹${refundAmt} refunded to your wallet balance.`;
-      }
     }
 
     await PanCardApplication.findByIdAndDelete(id);
 
     res.json({
       success: true,
-      message: `PAN Application deleted successfully.${refundNotice}`
+      message: 'PAN Application deleted successfully.'
     });
   } catch (error) {
     console.error('Error deleting PAN application:', error);
@@ -812,7 +846,14 @@ router.post('/upload-receipt/:id', async (req, res) => {
     }
     application.receiptUrl = finalReceipt;
     application.status = 'Approved';
-    if (nsdlReceiptNumber !== undefined) application.nsdlReceiptNumber = nsdlReceiptNumber;
+    if (nsdlReceiptNumber !== undefined) {
+      application.nsdlReceiptNumber = nsdlReceiptNumber;
+      if (!application.nsdlAckNo && nsdlReceiptNumber) {
+        application.nsdlAckNo = nsdlReceiptNumber;
+      }
+    }
+    if (req.body.nsdlAckNo !== undefined) application.nsdlAckNo = req.body.nsdlAckNo;
+    if (req.body.tid !== undefined) application.tid = req.body.tid;
     await application.save();
 
     emitNotificationSafely(notifyRetailer(req.app.get('io'), application.userId, {
@@ -862,6 +903,9 @@ router.put('/update-application/:id', async (req, res) => {
     if (email !== undefined) application.email = email;
     if (aadhaarNumber !== undefined) application.aadhaarNumber = aadhaarNumber;
     if (panNumber !== undefined) application.panNumber = panNumber;
+    if (req.body.nsdlAckNo !== undefined) application.nsdlAckNo = req.body.nsdlAckNo;
+    if (req.body.tid !== undefined) application.tid = req.body.tid;
+    if (req.body.nsdlReceiptNumber !== undefined) application.nsdlReceiptNumber = req.body.nsdlReceiptNumber;
 
     if (details && typeof details === 'object') {
       if (details.photoUrl) application.photoUrl = details.photoUrl;
@@ -1133,12 +1177,116 @@ router.get('/applications/:userId', async (req, res) => {
     const { userId } = req.params;
     const applications = await PanCardApplication.find({
       userId: { $regex: new RegExp(`^${userId}$`, 'i') }
-    }).sort({ createdAt: -1 });
+    }).sort({ createdAt: -1 }).lean();
 
-    res.json({ success: true, applications });
+    const appIds = applications.map(a => a._id);
+    const etdsList = await EtdsTransaction.find({ applicationId: { $in: appIds } }).select('applicationId tid providerAcknowledgementNumber').lean();
+    const etdsMap = new Map();
+    etdsList.forEach(e => {
+      if (e.applicationId) etdsMap.set(e.applicationId.toString(), e);
+    });
+
+    const enriched = applications.map(app => {
+      const etds = etdsMap.get(app._id.toString());
+      const tid = app.tid || etds?.tid || app.details?.tid || '';
+      const nsdlAckNo = app.nsdlAckNo || etds?.providerAcknowledgementNumber || app.nsdlReceiptNumber || app.details?.NsdlAckNo || app.details?.nsdlAckNo || '';
+      return {
+        ...app,
+        tid,
+        nsdlAckNo
+      };
+    });
+
+    res.json({ success: true, applications: enriched });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
+});
+
+// POST /api/pancard/reduce-file (Photo & PDF Reducer)
+router.post('/reduce-file', reducerUpload.single('file'), async (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ success: false, message: 'No file uploaded for reduction.' });
+  }
+
+  const inputPath = req.file.path;
+  const ext = path.extname(req.file.originalname).toLowerCase();
+  const isPdf = ext === '.pdf';
+  const outExt = isPdf ? '.pdf' : '.jpg';
+  const outputPath = path.join(
+    REDUCER_TEMP_DIR,
+    `out_${Date.now()}_${Math.random().toString(36).substring(2, 8)}${outExt}`
+  );
+
+  const pythonBin = getPythonExecutable();
+  const scriptPath = path.join(__dirname, '..', 'utils', 'panCardFileReducer.py');
+
+  const pyProcess = spawn(pythonBin, [scriptPath, inputPath, outputPath, 'auto']);
+  let stdoutData = '';
+  let stderrData = '';
+
+  pyProcess.stdout.on('data', chunk => { stdoutData += chunk.toString(); });
+  pyProcess.stderr.on('data', chunk => { stderrData += chunk.toString(); });
+
+  pyProcess.on('close', code => {
+    // Clean up uploaded input file
+    try { if (fs.existsSync(inputPath)) fs.unlinkSync(inputPath); } catch (e) {}
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(stdoutData.trim());
+    } catch (e) {
+      try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch (err) {}
+      console.error('File reducer error:', stderrData || stdoutData);
+      return res.status(500).json({
+        success: false,
+        message: stderrData || 'File reduction process encountered an unexpected error.'
+      });
+    }
+
+    if (!parsed || !parsed.success) {
+      try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch (err) {}
+      return res.status(400).json({
+        success: false,
+        message: parsed?.error || 'Unable to compress file to the required size limit.'
+      });
+    }
+
+    // Read compressed file into Base64 Data URL for instant download & preview
+    try {
+      const fileBytes = fs.readFileSync(outputPath);
+      const mimeType = parsed.fileType === 'pdf' ? 'application/pdf' : 'image/jpeg';
+      const base64Str = fileBytes.toString('base64');
+      const dataUrl = `data:${mimeType};base64,${base64Str}`;
+
+      // Clean up output file
+      try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch (err) {}
+
+      return res.json({
+        success: true,
+        fileType: parsed.fileType,
+        format: parsed.format,
+        originalSize: parsed.originalSize,
+        compressedSize: parsed.compressedSize,
+        sizeReduced: parsed.sizeReduced,
+        reductionPercent: parsed.reductionPercent,
+        maxAllowed: parsed.maxAllowed,
+        pageCount: parsed.pageCount,
+        dimensions: parsed.dimensions,
+        message: parsed.message,
+        dataUrl,
+        downloadName: isPdf
+          ? `compressed_${path.basename(req.file.originalname, ext)}.pdf`
+          : `compressed_${path.basename(req.file.originalname, ext)}.jpg`
+      });
+    } catch (readErr) {
+      try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch (err) {}
+      return res.status(500).json({
+        success: false,
+        message: 'Could not read compressed output file.'
+      });
+    }
+  });
 });
 
 module.exports = router;

@@ -10,14 +10,13 @@ const {
   isProviderTimeout
 } = require('./statusApiRoutes');
 
-test('exposes only the seven requested DHBOSS Status APIs', () => {
+test('exposes only the six requested DHBOSS Status APIs', () => {
   assert.deepEqual(Object.keys(STATUS_API_SERVICES), [
     'aadhar_card_details_by_otp_api',
     'advance_pan_verification',
     'offline_aadhar_kyc',
     'pan_link_status',
     'indiapost',
-    'mobile_number_plans',
     'pro_pan_verification'
   ]);
 });
