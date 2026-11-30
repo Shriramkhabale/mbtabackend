@@ -1204,7 +1204,14 @@ router.get('/applications/:userId', async (req, res) => {
 });
 
 // POST /api/pancard/reduce-file (Photo & PDF Reducer)
-router.post('/reduce-file', reducerUpload.single('file'), async (req, res) => {
+router.post('/reduce-file', (req, res, next) => {
+  reducerUpload.single('file')(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ success: false, message: err.message || 'File upload error.' });
+    }
+    next();
+  });
+}, async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ success: false, message: 'No file uploaded for reduction.' });
   }
