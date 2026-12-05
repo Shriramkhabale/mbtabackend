@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const OfflineWorkApplication = require('../models/OfflineWorkApplication');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
@@ -9,6 +10,15 @@ const { cloudinary } = require('../cloudinaryConfig');
 const { notifyAdmin, notifyRetailer } = require('../socket/notificationService');
 
 const offlineConfigFile = path.join(__dirname, '..', 'offlineTabsConfig.json');
+const offlineReceiptsDirectory = path.join(__dirname, '..', 'uploads', 'offline-work-receipts');
+const offlineReceiptExtensions = {
+  'application/pdf': 'pdf',
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/bmp': 'bmp'
+};
 
 const defaultOfflineTabs = [
   {
@@ -223,6 +233,29 @@ const uploadOfflineAsset = async (asset, folder, publicId) => {
     }
   }
   return asset;
+};
+
+const saveOfflineReceipt = async (receiptDataUrl, ackNumber) => {
+  const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(receiptDataUrl);
+  const extension = match && offlineReceiptExtensions[match[1].toLowerCase()];
+  if (!match || !extension) {
+    const error = new Error('Receipt must be a PDF or supported image.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const buffer = Buffer.from(match[2], 'base64');
+  if (!buffer.length || buffer.length > 5 * 1024 * 1024) {
+    const error = new Error('Receipt file must be no larger than 5 MB.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  await fs.promises.mkdir(offlineReceiptsDirectory, { recursive: true });
+  const safeAckNumber = String(ackNumber).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const fileName = `${safeAckNumber}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${extension}`;
+  await fs.promises.writeFile(path.join(offlineReceiptsDirectory, fileName), buffer, { flag: 'wx' });
+  return `/uploads/offline-work-receipts/${fileName}`;
 };
 
 // GET all dynamic Offline Work sub-tabs configuration
@@ -445,7 +478,11 @@ router.post('/status/:id', async (req, res) => {
 
     if (status) application.status = status;
     if (adminRemarks !== undefined) application.adminRemarks = adminRemarks;
-    if (receiptUrl !== undefined) application.receiptUrl = receiptUrl;
+    if (receiptUrl !== undefined) {
+      application.receiptUrl = typeof receiptUrl === 'string' && receiptUrl.startsWith('data:')
+        ? await saveOfflineReceipt(receiptUrl, application.ackNumber)
+        : receiptUrl;
+    }
 
     // Handle refund if status is Rejected
     if (status === 'Rejected' && refund && !application.isRefunded && application.feeAmount > 0) {
@@ -493,7 +530,10 @@ router.post('/status/:id', async (req, res) => {
     });
   } catch (err) {
     console.error('Error updating application status:', err);
-    res.status(500).json({ success: false, message: 'Failed to update status' });
+    res.status(err.statusCode || 500).json({
+      success: false,
+      message: err.statusCode ? err.message : 'Failed to update status'
+    });
   }
 });
 

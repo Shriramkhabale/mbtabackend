@@ -15,6 +15,7 @@ uploads/customer_documents/*
 !uploads/customer_documents/.gitkeep
 uploads/support_tickets/*
 !uploads/support_tickets/.gitkeep
+uploads/offline-work-receipts/
 *.zip
 build/
 src/_archive/

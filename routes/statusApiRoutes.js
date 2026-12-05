@@ -2,6 +2,8 @@ const axios = require('axios');
 const express = require('express');
 const qs = require('qs');
 const User = require('../models/User');
+const SiteSettings = require('../models/SiteSettings');
+const WalletTransaction = require('../models/WalletTransaction');
 const verifyRetailer = require('../middleware/verifyRetailer');
 
 const router = express.Router();
@@ -76,6 +78,70 @@ const redactProviderData = (value, apiKey) => {
   ]));
 };
 
+const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+
+const pickFirstValue = (source, keys) => {
+  if (!source || typeof source !== 'object') return '';
+  for (const key of keys) {
+    const val = source[key];
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      return String(val).trim();
+    }
+  }
+  return '';
+};
+
+const normalizeProPanResponse = (providerData) => {
+  const root = providerData && typeof providerData === 'object' ? providerData : {};
+  const payload =
+    (root.data && typeof root.data === 'object' && !Array.isArray(root.data) && root.data) ||
+    (root.response && typeof root.response === 'object' && !Array.isArray(root.response) && root.response) ||
+    (root.result && typeof root.result === 'object' && !Array.isArray(root.result) && root.result) ||
+    root;
+
+  const orNotAvailable = (val) => val || 'Not Available';
+
+  return {
+    pan_no: orNotAvailable(pickFirstValue(payload, ['pan_no', 'panno', 'pan'])),
+    holder_name: orNotAvailable(pickFirstValue(payload, ['holder_name', 'full_name', 'name', 'pan_holder_name'])),
+    father_name: orNotAvailable(pickFirstValue(payload, ['father_name', 'fathers_name', 'fatherName'])),
+    first_name: orNotAvailable(pickFirstValue(payload, ['first_name', 'firstName'])),
+    middle_name: orNotAvailable(pickFirstValue(payload, ['middle_name', 'middleName'])),
+    last_name: orNotAvailable(pickFirstValue(payload, ['last_name', 'lastName'])),
+    f_first_name: orNotAvailable(pickFirstValue(payload, ['f_first_name', 'father_first_name', 'fatherFirstName'])),
+    f_middle_name: orNotAvailable(pickFirstValue(payload, ['f_middle_name', 'father_middle_name', 'fatherMiddleName'])),
+    f_last_name: orNotAvailable(pickFirstValue(payload, ['f_last_name', 'father_last_name', 'fatherLastName'])),
+    gender: orNotAvailable(pickFirstValue(payload, ['gender'])),
+    dob: orNotAvailable(pickFirstValue(payload, ['dob', 'date_of_birth', 'dateOfBirth'])),
+    category: orNotAvailable(pickFirstValue(payload, ['category', 'pan_type', 'type'])),
+    link_status: orNotAvailable(
+      typeof payload.aadhaar_linking_status === 'boolean'
+        ? (payload.aadhaar_linking_status ? 'Linked' : 'Not Linked')
+        : pickFirstValue(payload, ['link_status', 'aadhaar_seeding_status', 'aadhaar_linked', 'aadhaar_link_status'])
+    )
+  };
+};
+
+const normalizePanLinkResponse = (providerData) => {
+  const root = providerData && typeof providerData === 'object' ? providerData : {};
+  const payload =
+    (root.data && typeof root.data === 'object' && !Array.isArray(root.data) && root.data) ||
+    (root.response && typeof root.response === 'object' && !Array.isArray(root.response) && root.response) ||
+    (root.result && typeof root.result === 'object' && !Array.isArray(root.result) && root.result) ||
+    root;
+
+  const orNotAvailable = (val) => (val !== undefined && val !== null && String(val).trim() !== '' ? String(val).trim() : 'Not Available');
+  const linkedRaw = payload.linked !== undefined ? payload.linked : (payload.is_linked !== undefined ? payload.is_linked : pickFirstValue(payload, ['link_status', 'aadhaar_seeding_status', 'status']));
+  const linkedVal = typeof linkedRaw === 'boolean' ? (linkedRaw ? 'Yes' : 'No') : orNotAvailable(linkedRaw);
+
+  return {
+    uid_number: orNotAvailable(pickFirstValue(payload, ['uid_number', 'uidno', 'aadhaar_number', 'aadhar_number'])),
+    pan_number: orNotAvailable(pickFirstValue(payload, ['pan_number', 'panno', 'pan_no', 'pan'])),
+    linked: linkedRaw !== undefined && linkedRaw !== null ? (typeof linkedRaw === 'boolean' ? (linkedRaw ? 'Yes' : 'No') : String(linkedRaw).trim()) : 'Not Available',
+    message: payload.message !== undefined && payload.message !== null ? String(payload.message).trim() : (orNotAvailable(pickFirstValue(payload, ['msg', 'text', 'remarks']) || root.message))
+  };
+};
+
 const getAadhaarOtpToken = (serviceId, providerData) => (
   serviceId === 'aadhar_card_details_by_otp_api' &&
   providerData &&
@@ -113,6 +179,7 @@ const requireStatusApiPermission = async (req, res, next) => {
       });
     }
 
+    req.statusApiUser = user;
     return next();
   } catch (error) {
     return next(error);
@@ -144,6 +211,55 @@ const validateParameters = (parameters) => {
   return '';
 };
 
+const getStatusApiFeesMap = async () => {
+  const setting = await SiteSettings.findOne({ key: 'status_api_fees' }).lean();
+  if (!setting || !setting.value) return {};
+  try {
+    const parsed = typeof setting.value === 'string' ? JSON.parse(setting.value) : setting.value;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+router.get('/fees', async (req, res) => {
+  try {
+    const fees = await getStatusApiFeesMap();
+    return res.json({ success: true, fees });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/fees', async (req, res) => {
+  try {
+    const incoming = req.body?.fees || {};
+    const sanitized = {};
+    for (const key of Object.keys(STATUS_API_SERVICES)) {
+      sanitized[key] = Math.max(0, Number(incoming[key]) || 0);
+    }
+    await SiteSettings.findOneAndUpdate(
+      { key: 'status_api_fees' },
+      { key: 'status_api_fees', value: JSON.stringify(sanitized), updatedAt: new Date() },
+      { upsert: true, new: true }
+    );
+    return res.json({ success: true, fees: sanitized });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.get('/history', async (req, res) => {
+  try {
+    const items = await WalletTransaction.find({
+      description: /^Status API/i
+    }).sort({ createdAt: -1 }).limit(200).lean();
+    return res.json({ success: true, items });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 router.post('/run', verifyRetailer, requireStatusApiPermission, async (req, res) => {
   const { serviceId, parameters } = req.body || {};
   const normalizedServiceId = String(serviceId || '');
@@ -157,18 +273,45 @@ router.post('/run', verifyRetailer, requireStatusApiPermission, async (req, res)
     return res.status(400).json({ success: false, message: parameterError });
   }
 
+  let providerParameters = parameters;
+  if (normalizedServiceId === 'pro_pan_verification') {
+    const normalizedPan = String(parameters.pan_no || '').trim().toUpperCase();
+    if (!PAN_REGEX.test(normalizedPan)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Enter a valid 10-character PAN number (e.g., ABCDE1234F).'
+      });
+    }
+    providerParameters = { pan_no: normalizedPan };
+  }
+
   const apiKey = String(process.env.StatusAPI || '').trim();
   if (!apiKey) {
     return res.status(503).json({ success: false, message: 'Status API is not configured on the server.' });
   }
 
+  const feesMap = await getStatusApiFeesMap();
+  const isAadhaarSendOtp = normalizedServiceId === 'aadhar_card_details_by_otp_api' && !(providerParameters.otp && providerParameters.token);
+  const feeAmount = isAadhaarSendOtp ? 0 : Math.max(0, Number(feesMap[normalizedServiceId]) || 0);
+
+  let fullUser = null;
+  if (feeAmount > 0) {
+    fullUser = await User.findOne({ userId: req.retailer.userId, role: 'retailer' });
+    if (!fullUser || (fullUser.walletBalance || 0) < feeAmount) {
+      return res.status(400).json({
+        success: false,
+        message: `Insufficient wallet balance. Fee ₹${feeAmount} required. Current balance: ₹${((fullUser && fullUser.walletBalance) || 0).toFixed(2)}`
+      });
+    }
+  }
+
   try {
     const response = await axios.post(
       service.url,
-      qs.stringify({ ...parameters, apikeyfill: apiKey }),
+      qs.stringify({ ...providerParameters, apikeyfill: apiKey }),
       {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        timeout: getProviderTimeout(normalizedServiceId, parameters),
+        timeout: getProviderTimeout(normalizedServiceId, providerParameters),
         maxRedirects: 0,
         maxContentLength: 2 * 1024 * 1024,
         maxBodyLength: 16 * 1024
@@ -176,11 +319,56 @@ router.post('/run', verifyRetailer, requireStatusApiPermission, async (req, res)
     );
 
     const otpToken = getAadhaarOtpToken(normalizedServiceId, response.data);
+    const panDetails = (normalizedServiceId === 'pro_pan_verification' || normalizedServiceId === 'advance_pan_verification')
+      ? normalizeProPanResponse(response.data)
+      : undefined;
+    const panLinkDetails = normalizedServiceId === 'pan_link_status'
+      ? normalizePanLinkResponse(response.data)
+      : undefined;
+
+    let updatedWalletBalance;
+    if (!isAadhaarSendOtp) {
+      try {
+        if (feeAmount > 0 && fullUser) {
+          const balanceBefore = fullUser.walletBalance || 0;
+          fullUser.walletBalance = parseFloat((balanceBefore - feeAmount).toFixed(2));
+          await fullUser.save();
+          updatedWalletBalance = fullUser.walletBalance;
+          await WalletTransaction.create({
+            userId: fullUser.userId,
+            transactionType: 'Debit',
+            amount: feeAmount,
+            balanceBefore,
+            balanceAfter: fullUser.walletBalance,
+            description: `Status API - ${service.label}`,
+            referenceNumber: `SAPI${Date.now()}${Math.floor(100 + Math.random() * 900)}`,
+            status: 'Success'
+          });
+        } else {
+          await WalletTransaction.create({
+            userId: req.retailer.userId,
+            transactionType: 'Debit',
+            amount: 0,
+            balanceBefore: 0,
+            balanceAfter: 0,
+            description: `Status API - ${service.label}`,
+            referenceNumber: `SAPI${Date.now()}${Math.floor(100 + Math.random() * 900)}`,
+            status: 'Success'
+          });
+        }
+      } catch (logErr) {
+        console.error('[Status API] Failed to record wallet/history:', logErr.message);
+      }
+    }
+
     return res.json({
       success: true,
       service: service.label,
       data: redactProviderData(response.data, apiKey),
-      ...(otpToken ? { otpToken } : {})
+      ...(otpToken ? { otpToken } : {}),
+      ...(panDetails ? { panDetails } : {}),
+      ...(panLinkDetails ? { panLinkDetails } : {}),
+      ...(updatedWalletBalance !== undefined ? { walletBalance: updatedWalletBalance } : {})
     });
   } catch (error) {
     if (error.response) {
@@ -214,5 +402,7 @@ module.exports = {
   redactProviderData,
   getAadhaarOtpToken,
   getProviderTimeout,
-  isProviderTimeout
+  isProviderTimeout,
+  normalizeProPanResponse,
+  normalizePanLinkResponse
 };
