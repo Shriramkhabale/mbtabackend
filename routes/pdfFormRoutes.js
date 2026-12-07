@@ -50,6 +50,15 @@ const safeUnlink = (storedPath) => {
     }
 };
 
+router.get('/file/:filename', (req, res) => {
+    const safeName = path.basename(req.params.filename || '');
+    const fullPath = path.join(pdfFormsDir, safeName);
+    if (!safeName || !fs.existsSync(fullPath)) {
+        return res.status(404).json({ message: 'File not found.' });
+    }
+    return res.sendFile(fullPath);
+});
+
 router.get('/', async (req, res) => {
     try {
         const forms = await PdfForm.find({}).sort({ order: 1, createdAt: -1 });
