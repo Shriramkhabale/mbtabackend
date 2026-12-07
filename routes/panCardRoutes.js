@@ -606,7 +606,10 @@ router.post('/submit', async (req, res) => {
 // GET all PAN applications analytics & retailer submission stats for SuperAdmin
 router.get('/stats', async (req, res) => {
   try {
-    const applications = await PanCardApplication.find().sort({ createdAt: -1 });
+    const applications = await PanCardApplication.find()
+      .select('-photoUrl -signatureUrl -proofOfIdentityUrl -proofOfAddressUrl -proofOfDobUrl -proofOfOtherUrl -raPhotoUrl -details.photoUrl -details.signatureUrl -details.proofOfIdentityUrl -details.proofOfAddressUrl -details.proofOfDobUrl -details.proofOfOtherUrl -details.raPhotoUrl')
+      .sort({ createdAt: -1 })
+      .lean();
     const totalApplications = applications.length;
 
     const uniqueRetailersMap = {};
@@ -1204,7 +1207,14 @@ router.get('/applications/:userId', async (req, res) => {
 });
 
 // POST /api/pancard/reduce-file (Photo & PDF Reducer)
-router.post('/reduce-file', reducerUpload.single('file'), async (req, res) => {
+router.post('/reduce-file', (req, res, next) => {
+  reducerUpload.single('file')(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ success: false, message: err.message || 'File upload error.' });
+    }
+    next();
+  });
+}, async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ success: false, message: 'No file uploaded for reduction.' });
   }

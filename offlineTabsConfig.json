@@ -3,7 +3,7 @@
     "id": "offline_general",
     "label": "Offline Service Request",
     "icon": "📁",
-    "fee": 50,
+    "fee": 5,
     "badge": "Manual Processing",
     "description": "Submit offline service application with document attachments for admin manual processing.",
     "fields": [
@@ -167,7 +167,7 @@
     "id": "offline_certificate",
     "label": "Certificate / Document Work",
     "icon": "📜",
-    "fee": 100,
+    "fee": 2,
     "badge": "Certificate Services",
     "description": "Offline application for Govt certificates (Caste, Income, Domicile, Non-Creamy Layer, etc.).",
     "fields": [
@@ -350,7 +350,7 @@
     "id": "offline_correction",
     "label": "Offline Correction Work",
     "icon": "✏️",
-    "fee": 60,
+    "fee": 5,
     "badge": "Modification & Update",
     "description": "Submit manual / offline correction requests for names, dates, addresses, or documents.",
     "fields": [
