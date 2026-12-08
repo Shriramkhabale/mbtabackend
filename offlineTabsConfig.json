@@ -433,5 +433,48 @@
         "gridSpan": 2
       }
     ]
+  },
+  {
+    "id": "offline_xyz",
+    "label": "xyz",
+    "icon": "📁",
+    "fee": 5,
+    "badge": "Manual Processing",
+    "description": "asdyuiophgf",
+    "fields": [
+      {
+        "name": "name_7235",
+        "label": "name",
+        "type": "text",
+        "placeholder": "nooo",
+        "icon": "📝",
+        "required": true,
+        "hidden": false,
+        "gridSpan": 1,
+        "options": []
+      },
+      {
+        "name": "phone_number_3437",
+        "label": "phone number",
+        "type": "tel",
+        "placeholder": "sdfg",
+        "icon": "📝",
+        "required": true,
+        "hidden": false,
+        "gridSpan": 1,
+        "options": []
+      },
+      {
+        "name": "email_6579",
+        "label": "email",
+        "type": "email",
+        "placeholder": "",
+        "icon": "📝",
+        "required": true,
+        "hidden": false,
+        "gridSpan": 1,
+        "options": []
+      }
+    ]
   }
 ]
