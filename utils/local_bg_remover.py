@@ -195,29 +195,28 @@ def remove_background_rembg(image_bytes):
     from PIL import Image
 
     inp = preprocess_image(image_bytes)
-    model_name = os.environ.get("REMBG_MODEL", "u2net_human_seg").strip()
+    model_name = os.environ.get("REMBG_MODEL", "isnet-general-use").strip()
 
     session = None
-    try:
-        session = new_session(model_name)
-    except Exception:
+    for candidate in (model_name, "isnet-general-use", "u2net_human_seg", "u2net"):
         try:
-            session = new_session("u2net_human_seg")
+            session = new_session(candidate)
+            break
         except Exception:
-            session = new_session("u2net")
+            continue
 
-    # Extract high-precision mask from rembg
+    # Use alpha matting + foreground color decontamination for studio-grade hair & smooth edges
     try:
-        raw_mask = remove(inp, session=session, only_mask=True, post_process_mask=True)
+        inp_rgba = remove(
+            inp,
+            session=session,
+            alpha_matting=True,
+            alpha_matting_foreground_threshold=240,
+            alpha_matting_background_threshold=10,
+            alpha_matting_erode_size=10
+        ).convert("RGBA")
     except Exception:
-        raw_mask = remove(inp, session=session, only_mask=True)
-
-    mask_np = np.array(raw_mask)
-    inp_rgb_np = np.array(inp.convert("RGB"))
-    refined_alpha = refine_mask(mask_np, inp.height, inp.width, orig_rgb=inp_rgb_np)
-
-    inp_rgba = inp.convert("RGBA")
-    inp_rgba.putalpha(Image.fromarray(refined_alpha))
+        inp_rgba = remove(inp, session=session).convert("RGBA")
 
     return apply_background_options(inp_rgba)
 

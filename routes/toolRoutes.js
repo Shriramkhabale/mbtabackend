@@ -195,11 +195,26 @@ const DEFAULT_TOOLS = [
   }
 ];
 
-// Helper: Seed tools if collection is empty
+// Helper: Seed tools if collection is empty, and ensure built-in user-panel tools exist
+const BUILTIN_PANEL_TOOLS = [
+  { title: 'PASSPORT SIZE PHOTO MAKER', icon: '🪪', category: 'Photo Studio', badge: 'Tool', description: 'Create official Indian passport size photos (35x45 mm)', fee: 0, isActive: true },
+  { title: 'KAVERI SIZE PHOTO MAKER', icon: '🖼️', category: 'Photo Studio', badge: 'Tool', description: 'Resize & compress photos to Kaveri B2 PNG (2673x1890 px, < 2 MB)', fee: 0, isActive: true },
+  { title: 'RESUME MAKER', icon: '📄', category: 'Document Tools', badge: 'Tool', description: 'Build professional resumes with 10 templates and PDF export', fee: 0, isActive: true },
+  { title: 'BIODATA MAKER', icon: '📋', category: 'Document Tools', badge: 'Tool', description: 'Create matrimonial, general & professional biodata PDFs', fee: 0, isActive: true },
+  { title: 'SIZE REDUCER', icon: '🗜️', category: 'Photo Studio', badge: 'Tool', description: 'Reduce image file size dynamically', fee: 0, isActive: true }
+];
+
 const ensureToolsSeeded = async () => {
   const count = await Tool.countDocuments();
   if (count === 0) {
     await Tool.insertMany(DEFAULT_TOOLS);
+  }
+  for (const bt of BUILTIN_PANEL_TOOLS) {
+    const exists = await Tool.findOne({ title: bt.title });
+    if (!exists) {
+      const currentCount = await Tool.countDocuments();
+      await Tool.create({ ...bt, order: currentCount });
+    }
   }
 };
 

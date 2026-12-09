@@ -94,6 +94,9 @@ app.use('/api/pdf-tools', pdfToolsRoutes);
 app.use('/api/crm', crmRoutes);
 app.use('/api/status-api', statusApiRoutes);
 app.use('/api/support-tickets', supportTicketRoutes);
+app.use('/api/feedback', require('./routes/feedbackRoutes'));
+app.use('/api/training', require('./routes/trainingRoutes'));
+app.use('/api/slides-banners', require('./routes/slideBannerRoutes'));
 app.use('/api/admin', adminRoutes);
 
 // Direct PaySprint Live Webhook Callback Endpoint
