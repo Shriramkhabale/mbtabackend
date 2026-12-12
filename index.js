@@ -99,6 +99,7 @@ app.use('/api/training', require('./routes/trainingRoutes'));
 app.use('/api/slides-banners', require('./routes/slideBannerRoutes'));
 app.use('/api/referrals', require('./routes/referralRoutes'));
 app.use('/api/group-bookings', require('./routes/groupBookingRoutes'));
+app.use('/api/holiday-packages', require('./routes/holidayPackageRoutes'));
 app.use('/api/admin', adminRoutes);
 
 // Direct PaySprint Live Webhook Callback Endpoint
