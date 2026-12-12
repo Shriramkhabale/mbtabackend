@@ -823,6 +823,22 @@ router.post('/all-id-cutter', verifyRetailer, async (req, res) => {
   }
 });
 
+// POST /passport-bg-remove - Background removal for Passport Photo Maker
+router.post('/passport-bg-remove', async (req, res) => {
+  try {
+    const { callBackgroundRemoverAi } = require('../utils/backgroundRemover');
+    const data = await callBackgroundRemoverAi({
+      ...req.body,
+      fileData: req.body.fileData || req.body.imageData,
+      bgColor: 'transparent',
+      userId: req.get('x-user-id') || 'retailer'
+    });
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message || 'Background removal failed' });
+  }
+});
+
 // POST /bg-remover - Dedicated endpoint for BACKGROUND REMOVER IMAGE AI API
 router.post('/bg-remover', verifyRetailer, async (req, res) => {
   try {

@@ -273,7 +273,7 @@ router.post('/admin/bookings/:id/refund', async (req, res) => {
 
     let refundRef = '';
     if (approvedAmt > 0) {
-      refundRef = `TRN-REF-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      refundRef = booking.paymentReference;
       const updatedUser = await User.findByIdAndUpdate(
         booking.retailerId,
         { $inc: { walletBalance: approvedAmt } },

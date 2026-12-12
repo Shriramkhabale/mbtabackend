@@ -212,11 +212,26 @@ def remove_background_rembg(image_bytes):
             session=session,
             alpha_matting=True,
             alpha_matting_foreground_threshold=240,
-            alpha_matting_background_threshold=10,
-            alpha_matting_erode_size=10
+            alpha_matting_background_threshold=20,
+            alpha_matting_erode_size=15
         ).convert("RGBA")
     except Exception:
         inp_rgba = remove(inp, session=session).convert("RGBA")
+
+    # Trim 1px outer background-tinted fringe and smooth alpha transition for zero halo
+    try:
+        import cv2
+        arr = np.array(inp_rgba)
+        alpha = arr[:, :, 3]
+        kernel = np.ones((3, 3), np.uint8)
+        alpha = cv2.erode(alpha, kernel, iterations=1)
+        blurred = cv2.GaussianBlur(alpha, (3, 3), 0.75)
+        edge = (alpha > 0) & (alpha < 255)
+        alpha[edge] = blurred[edge]
+        arr[:, :, 3] = alpha
+        inp_rgba = Image.fromarray(arr, "RGBA")
+    except Exception:
+        pass
 
     return apply_background_options(inp_rgba)
 
