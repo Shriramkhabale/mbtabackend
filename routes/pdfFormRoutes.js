@@ -2,25 +2,14 @@ const express = require('express');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs');
-const multer = require('multer');
 const PdfForm = require('../models/PdfForm');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
+const { createUpload, deleteCloudinaryFile, deleteCloudinaryAsset } = require('../cloudinaryConfig');
 
 const pdfFormsDir = path.join(__dirname, '../uploads/pdf-forms');
-if (!fs.existsSync(pdfFormsDir)) fs.mkdirSync(pdfFormsDir, { recursive: true });
 
-const storage = multer.diskStorage({
-    destination: (req, file, cb) => cb(null, pdfFormsDir),
-    filename: (req, file, cb) => {
-        const ext = path.extname(file.originalname).toLowerCase() || (file.fieldname === 'pdfFile' ? '.pdf' : '.png');
-        const safeBase = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
-        cb(null, `${file.fieldname}-${safeBase}-${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`);
-    }
-});
-
-const upload = multer({
-    storage,
+const upload = createUpload('mbta/pdf-forms', {
     limits: { fileSize: 25 * 1024 * 1024 },
     fileFilter: (req, file, cb) => {
         if (file.fieldname === 'pdfFile') {
@@ -47,6 +36,29 @@ const safeUnlink = (storedPath) => {
         if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
     } catch (err) {
         console.error('Error removing PDF form file:', err.message);
+    }
+};
+
+const cleanupCloudinaryUploads = async (...files) => {
+    for (const file of files.filter(Boolean)) {
+        try {
+            await deleteCloudinaryFile(file);
+        } catch (error) {
+            console.error('Error removing uploaded PDF form asset:', error.message);
+        }
+    }
+};
+
+const removeStoredAsset = async (storedPath) => {
+    if (!storedPath) return;
+    if (storedPath.startsWith('/uploads/pdf-forms/')) {
+        safeUnlink(storedPath);
+        return;
+    }
+    try {
+        await deleteCloudinaryAsset(storedPath);
+    } catch (error) {
+        console.error('Error removing stored PDF form asset:', error.message);
     }
 };
 
@@ -78,20 +90,19 @@ router.post('/', (req, res) => {
         try {
             const { title, icon, category, isActive, order, fee } = req.body;
             if (!title || !String(title).trim()) {
-                if (pdf) safeUnlink(`/uploads/pdf-forms/${pdf.filename}`);
-                if (image) safeUnlink(`/uploads/pdf-forms/${image.filename}`);
+                await cleanupCloudinaryUploads(pdf, image);
                 return res.status(400).json({ message: 'Title is required.' });
             }
             if (!pdf) {
-                if (image) safeUnlink(`/uploads/pdf-forms/${image.filename}`);
+                await cleanupCloudinaryUploads(image);
                 return res.status(400).json({ message: 'Please upload a valid PDF file.' });
             }
             const created = await PdfForm.create({
                 title: String(title).trim(),
-                pdfFile: `/uploads/pdf-forms/${pdf.filename}`,
+                pdfFile: pdf.path,
                 originalFileName: pdf.originalname,
                 fileSize: pdf.size,
-                img: image ? `/uploads/pdf-forms/${image.filename}` : '',
+                img: image ? image.path : '',
                 fee: Number(fee) || 0,
                 icon: icon || '📄',
                 category: category || 'form',
@@ -100,8 +111,7 @@ router.post('/', (req, res) => {
             });
             res.status(201).json(created);
         } catch (error) {
-            if (pdf) safeUnlink(`/uploads/pdf-forms/${pdf.filename}`);
-            if (image) safeUnlink(`/uploads/pdf-forms/${image.filename}`);
+            await cleanupCloudinaryUploads(pdf, image);
             res.status(500).json({ message: error.message });
         }
     });
@@ -132,8 +142,7 @@ router.put('/:id', (req, res) => {
         try {
             const existing = await PdfForm.findById(req.params.id);
             if (!existing) {
-                if (pdf) safeUnlink(`/uploads/pdf-forms/${pdf.filename}`);
-                if (image) safeUnlink(`/uploads/pdf-forms/${image.filename}`);
+                await cleanupCloudinaryUploads(pdf, image);
                 return res.status(404).json({ message: 'PDF Form not found.' });
             }
             const { title, icon, category, isActive, order, fee } = req.body;
@@ -144,24 +153,23 @@ router.put('/:id', (req, res) => {
             if (isActive !== undefined) existing.isActive = String(isActive) === 'true' || isActive === true;
             if (order !== undefined) existing.order = Number(order) || 0;
 
+            const oldPdfPath = pdf ? existing.pdfFile : '';
+            const oldImagePath = image ? existing.img : '';
             if (pdf) {
-                const oldPath = existing.pdfFile;
-                existing.pdfFile = `/uploads/pdf-forms/${pdf.filename}`;
+                existing.pdfFile = pdf.path;
                 existing.originalFileName = pdf.originalname;
                 existing.fileSize = pdf.size;
-                safeUnlink(oldPath);
             }
             if (image) {
-                const oldImg = existing.img;
-                existing.img = `/uploads/pdf-forms/${image.filename}`;
-                safeUnlink(oldImg);
+                existing.img = image.path;
             }
 
             const updated = await existing.save();
+            await removeStoredAsset(oldPdfPath);
+            await removeStoredAsset(oldImagePath);
             res.json(updated);
         } catch (error) {
-            if (pdf) safeUnlink(`/uploads/pdf-forms/${pdf.filename}`);
-            if (image) safeUnlink(`/uploads/pdf-forms/${image.filename}`);
+            await cleanupCloudinaryUploads(pdf, image);
             res.status(500).json({ message: error.message });
         }
     });
@@ -171,8 +179,8 @@ router.delete('/:id', async (req, res) => {
     try {
         const existing = await PdfForm.findById(req.params.id);
         if (!existing) return res.status(404).json({ message: 'PDF Form not found.' });
-        safeUnlink(existing.pdfFile);
-        safeUnlink(existing.img);
+        await removeStoredAsset(existing.pdfFile);
+        await removeStoredAsset(existing.img);
         await PdfForm.findByIdAndDelete(req.params.id);
         res.json({ success: true });
     } catch (error) {

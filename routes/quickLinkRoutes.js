@@ -3,26 +3,18 @@ const router = express.Router();
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
+const { createCloudinaryStorage, deleteCloudinaryFile, deleteCloudinaryAsset } = require('../cloudinaryConfig');
 const QuickLink = require('../models/QuickLink');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
-const { cloudinary } = require('../cloudinaryConfig');
 
-// Ensure upload directories exist
-const uploadsDir = path.join(__dirname, '../uploads');
+// Device videos remain local; display images are uploaded directly to Cloudinary.
 const videosDir = path.join(__dirname, '../uploads/videos');
-if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 if (!fs.existsSync(videosDir)) fs.mkdirSync(videosDir, { recursive: true });
 
-const diskStorage = multer.diskStorage({
-    destination: (req, file, cb) => {
-        if (file.fieldname === 'videoFile' || (file.mimetype && file.mimetype.startsWith('video/'))) {
-            cb(null, videosDir);
-        } else {
-            cb(null, uploadsDir);
-        }
-    },
-    filename: (req, file, cb) => {
+const videoStorage = multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, videosDir),
+    filename: (_req, file, cb) => {
         const ext = path.extname(file.originalname);
         const safeBase = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
         const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e6);
@@ -30,8 +22,20 @@ const diskStorage = multer.diskStorage({
     }
 });
 
+const imageStorage = createCloudinaryStorage('mbta/quick-links');
+const mixedStorage = {
+    _handleFile(req, file, callback) {
+        const storage = file.fieldname === 'videoFile' ? videoStorage : imageStorage;
+        storage._handleFile(req, file, callback);
+    },
+    _removeFile(req, file, callback) {
+        const storage = file.fieldname === 'videoFile' ? videoStorage : imageStorage;
+        storage._removeFile(req, file, callback);
+    }
+};
+
 const quickLinkUpload = multer({
-    storage: diskStorage,
+    storage: mixedStorage,
     limits: {
         fileSize: 300 * 1024 * 1024 // 300 MB limit
     }
@@ -39,6 +43,15 @@ const quickLinkUpload = multer({
     { name: 'image', maxCount: 1 },
     { name: 'videoFile', maxCount: 1 }
 ]);
+
+const cleanupCloudinaryUpload = async (file) => {
+    if (!file) return;
+    try {
+        await deleteCloudinaryFile(file);
+    } catch (error) {
+        console.error('Error removing quick-link image upload:', error.message);
+    }
+};
 
 // GET all quick links (optionally filtered by menuKey)
 router.get('/', async (req, res) => {
@@ -79,18 +92,7 @@ router.post('/', quickLinkUpload, async (req, res) => {
         let img = '';
 
         if (req.files && req.files.image && req.files.image[0]) {
-            const imgFile = req.files.image[0];
-            try {
-                const result = await cloudinary.uploader.upload(imgFile.path, {
-                    folder: 'samples/mb_mitra',
-                    transformation: [{ quality: 'auto', fetch_format: 'auto' }]
-                });
-                img = result.secure_url;
-                try { fs.unlinkSync(imgFile.path); } catch (e) {}
-            } catch (cloudErr) {
-                console.warn('Cloudinary image upload failed, using local fallback:', cloudErr.message);
-                img = '/uploads/' + imgFile.filename;
-            }
+            img = req.files.image[0].path;
         } else if (req.body.img) {
             img = req.body.img;
         }
@@ -124,6 +126,7 @@ router.post('/', quickLinkUpload, async (req, res) => {
         await newLink.save();
         res.status(201).json(newLink);
     } catch (error) {
+        await cleanupCloudinaryUpload(req.files?.image?.[0]);
         console.error('Error saving quick link:', error);
         res.status(400).json({ message: error.message });
     }
@@ -134,7 +137,11 @@ router.put('/:id', quickLinkUpload, async (req, res) => {
     try {
         const { title, url, icon, category, isActive, order, fee, menuKey, videoSource } = req.body;
         const link = await QuickLink.findById(req.params.id);
-        if (!link) return res.status(404).json({ message: 'Quick link not found' });
+        if (!link) {
+            await cleanupCloudinaryUpload(req.files?.image?.[0]);
+            return res.status(404).json({ message: 'Quick link not found' });
+        }
+        const oldImage = link.img;
 
         if (title !== undefined) link.title = String(title).trim();
         if (icon !== undefined) link.icon = icon;
@@ -146,18 +153,7 @@ router.put('/:id', quickLinkUpload, async (req, res) => {
         if (videoSource !== undefined) link.videoSource = videoSource;
 
         if (req.files && req.files.image && req.files.image[0]) {
-            const imgFile = req.files.image[0];
-            try {
-                const result = await cloudinary.uploader.upload(imgFile.path, {
-                    folder: 'samples/mb_mitra',
-                    transformation: [{ quality: 'auto', fetch_format: 'auto' }]
-                });
-                link.img = result.secure_url;
-                try { fs.unlinkSync(imgFile.path); } catch (e) {}
-            } catch (cloudErr) {
-                console.warn('Cloudinary image upload failed, using local fallback:', cloudErr.message);
-                link.img = '/uploads/' + imgFile.filename;
-            }
+            link.img = req.files.image[0].path;
         } else if (req.body.img !== undefined) {
             link.img = req.body.img;
         }
@@ -185,8 +181,16 @@ router.put('/:id', quickLinkUpload, async (req, res) => {
         }
 
         await link.save();
+        if (req.files?.image?.[0] && oldImage !== link.img) {
+            try {
+                await deleteCloudinaryAsset(oldImage);
+            } catch (error) {
+                console.error('Error removing replaced quick-link image:', error.message);
+            }
+        }
         res.json(link);
     } catch (error) {
+        await cleanupCloudinaryUpload(req.files?.image?.[0]);
         console.error('Error updating quick link:', error);
         res.status(400).json({ message: error.message });
     }
@@ -301,6 +305,13 @@ router.delete('/:id', async (req, res) => {
             }
         }
         await QuickLink.findByIdAndDelete(req.params.id);
+        if (link?.img) {
+            try {
+                await deleteCloudinaryAsset(link.img);
+            } catch (error) {
+                console.error('Error removing deleted quick-link image:', error.message);
+            }
+        }
         res.json({ message: 'Quick link deleted successfully' });
     } catch (error) {
         res.status(500).json({ message: error.message });

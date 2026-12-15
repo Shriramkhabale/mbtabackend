@@ -3,7 +3,15 @@ const router = express.Router();
 const SidebarMenu = require('../models/SidebarMenu');
 
 router.get('/', async (req, res) => {
-    try { const items = await SidebarMenu.find().sort({ order: 1 }); res.json(items); }
+    try {
+        const hasTools = await SidebarMenu.findOne({ $or: [{ url: '/tools' }, { label: { $regex: /^tools$/i } }] });
+        if (!hasTools) {
+            const count = await SidebarMenu.countDocuments();
+            await SidebarMenu.create({ label: 'Tools', url: '/tools', isActive: true, dynamicActive: true, order: count });
+        }
+        const items = await SidebarMenu.find().sort({ order: 1 });
+        res.json(items);
+    }
     catch (err) { res.status(500).json({ message: err.message }); }
 });
 

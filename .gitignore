@@ -18,4 +18,7 @@ uploads/support_tickets/*
 uploads/offline-work-receipts/
 *.zip
 build/
+uploads/**
+!uploads/**/
+!uploads/**/.gitkeep
 src/_archive/
