@@ -2,29 +2,17 @@ const express = require('express');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs');
-const multer = require('multer');
 const HolidayPackage = require('../models/HolidayPackage');
 const HolidayEnquiry = require('../models/HolidayEnquiry');
 const User = require('../models/User');
 const { verifySessionToken } = require('../utils/sessionToken');
+const { createUpload, deleteCloudinaryFile } = require('../cloudinaryConfig');
 
 const uploadDir = path.join(__dirname, '..', 'uploads', 'holiday-packages');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
-}
 
 const allowedExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.jfif', '.gif', '.bmp', '.tiff', '.heic'];
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, uploadDir),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '').toLowerCase();
-    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`);
-  },
-});
-
-const upload = multer({
-  storage,
+const upload = createUpload('mbta/holiday-packages', {
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase();
@@ -35,6 +23,16 @@ const upload = multer({
     cb(null, true);
   },
 });
+
+const cleanupCloudinaryUploads = async (files) => {
+  for (const file of files.filter(Boolean)) {
+    try {
+      await deleteCloudinaryFile(file);
+    } catch (error) {
+      console.error('Error removing uploaded holiday package image:', error.message);
+    }
+  }
+};
 
 const authenticateRetailer = async (req, res, next) => {
   try {
@@ -231,6 +229,10 @@ router.post('/admin/packages', (req, res) => {
       } = req.body;
 
       if (!title || !category || !destination || !duration) {
+        await cleanupCloudinaryUploads([
+          req.files?.coverImage?.[0],
+          ...(req.files?.galleryImages || [])
+        ]);
         return res.status(400).json({ success: false, message: 'Title, category, destination, and duration are required.' });
       }
 
@@ -250,13 +252,17 @@ router.post('/admin/packages', (req, res) => {
         price: Number(price || 0),
         priceOnRequest: priceOnRequest === 'true' || priceOnRequest === true,
         availability: availability ? String(availability).trim() : 'Available',
-        coverImage: coverFile ? `/api/holiday-packages/file/${coverFile.filename}` : '',
-        galleryImages: galleryFiles.map((f) => `/api/holiday-packages/file/${f.filename}`),
+        coverImage: coverFile ? coverFile.path : '',
+        galleryImages: galleryFiles.map((f) => f.path),
         isActive: isActive !== 'false' && isActive !== false,
       });
 
       return res.status(201).json({ success: true, message: 'Holiday package created.', data: pkg });
     } catch (error) {
+      await cleanupCloudinaryUploads([
+        req.files?.coverImage?.[0],
+        ...(req.files?.galleryImages || [])
+      ]);
       console.error('Create holiday package error:', error);
       return res.status(500).json({ success: false, message: 'Failed to create package.' });
     }
@@ -272,6 +278,10 @@ router.put('/admin/packages/:id', (req, res) => {
     try {
       const pkg = await HolidayPackage.findById(req.params.id);
       if (!pkg) {
+        await cleanupCloudinaryUploads([
+          req.files?.coverImage?.[0],
+          ...(req.files?.galleryImages || [])
+        ]);
         return res.status(404).json({ success: false, message: 'Package not found.' });
       }
 
@@ -309,7 +319,7 @@ router.put('/admin/packages/:id', (req, res) => {
 
       const coverFile = req.files?.coverImage?.[0];
       if (coverFile) {
-        pkg.coverImage = `/api/holiday-packages/file/${coverFile.filename}`;
+        pkg.coverImage = coverFile.path;
       } else if (existingCoverImage !== undefined) {
         pkg.coverImage = existingCoverImage;
       }
@@ -318,12 +328,16 @@ router.put('/admin/packages/:id', (req, res) => {
       const newGalleryFiles = req.files?.galleryImages || [];
       pkg.galleryImages = [
         ...keptGallery,
-        ...newGalleryFiles.map((f) => `/api/holiday-packages/file/${f.filename}`),
+        ...newGalleryFiles.map((f) => f.path),
       ];
 
       await pkg.save();
       return res.json({ success: true, message: 'Holiday package updated.', data: pkg });
     } catch (error) {
+      await cleanupCloudinaryUploads([
+        req.files?.coverImage?.[0],
+        ...(req.files?.galleryImages || [])
+      ]);
       console.error('Update holiday package error:', error);
       return res.status(500).json({ success: false, message: 'Failed to update package.' });
     }

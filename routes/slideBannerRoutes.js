@@ -3,29 +3,17 @@ const router = express.Router();
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
-const multer = require('multer');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
 const SlideBanner = require('../models/SlideBanner');
 const BannerCategory = require('../models/BannerCategory');
 const BannerDownload = require('../models/BannerDownload');
 const { verifySessionToken } = require('../utils/sessionToken');
+const { createUpload, deleteCloudinaryFile } = require('../cloudinaryConfig');
 
 const UPLOAD_DIR = path.join(__dirname, '..', 'uploads', 'banners');
-if (!fs.existsSync(UPLOAD_DIR)) {
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-}
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    cb(null, `banner-${Date.now()}-${crypto.randomBytes(5).toString('hex')}${ext}`);
-  }
-});
-
-const upload = multer({
-  storage,
+const upload = createUpload('mbta/slides-banners', {
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (['image/jpeg', 'image/jpg', 'image/png'].includes(file.mimetype)) {
@@ -35,6 +23,15 @@ const upload = multer({
     }
   }
 });
+
+const cleanupCloudinaryUpload = async (file) => {
+  if (!file) return;
+  try {
+    await deleteCloudinaryFile(file);
+  } catch (error) {
+    console.error('Error removing uploaded slide banner:', error.message);
+  }
+};
 
 const resolveRetailer = async (req, res, next) => {
   try {
@@ -183,6 +180,7 @@ router.post('/admin/categories', async (req, res) => {
     const cat = await BannerCategory.create({ name: req.body.name, status: 'Active' });
     res.status(201).json(cat);
   } catch (err) {
+    await cleanupCloudinaryUpload(req.file);
     res.status(400).json({ message: err.message });
   }
 });
@@ -211,7 +209,7 @@ router.post('/admin/banners', upload.single('masterBanner'), async (req, res) =>
     const banner = await SlideBanner.create({
       title: body.title,
       category: body.category,
-      masterFile: `/api/slides-banners/file/${req.file.filename}`,
+      masterFile: req.file.path,
       personalisation: body.personalisation ? JSON.parse(body.personalisation) : undefined,
       outputSizes: body.outputSizes ? JSON.parse(body.outputSizes) : [{ label: '1080 × 1080', width: 1080, height: 1080 }],
       price: Number(body.price) || 0,
@@ -236,12 +234,16 @@ router.put('/admin/banners/:id', upload.single('masterBanner'), async (req, res)
     };
     if (body.personalisation) update.personalisation = typeof body.personalisation === 'string' ? JSON.parse(body.personalisation) : body.personalisation;
     if (body.outputSizes) update.outputSizes = typeof body.outputSizes === 'string' ? JSON.parse(body.outputSizes) : body.outputSizes;
-    if (req.file) update.masterFile = `/api/slides-banners/file/${req.file.filename}`;
+    if (req.file) update.masterFile = req.file.path;
 
     const updated = await SlideBanner.findByIdAndUpdate(req.params.id, update, { new: true });
-    if (!updated) return res.status(404).json({ message: 'Banner not found.' });
+    if (!updated) {
+      await cleanupCloudinaryUpload(req.file);
+      return res.status(404).json({ message: 'Banner not found.' });
+    }
     res.json(updated);
   } catch (err) {
+    await cleanupCloudinaryUpload(req.file);
     res.status(400).json({ message: err.message });
   }
 });
