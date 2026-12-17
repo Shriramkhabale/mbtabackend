@@ -306,7 +306,11 @@ router.get('/admin/all', async (req, res) => {
       filter.bookingType = bookingType;
     }
     if (status && status !== 'All') {
-      filter.requestStatus = status;
+      if (status === 'In Process') {
+        filter.requestStatus = { $in: ['Pending', 'In Process', 'Quoted', 'Awaiting Payment'] };
+      } else {
+        filter.requestStatus = status;
+      }
     }
     if (search && search.trim()) {
       const regex = new RegExp(search.trim(), 'i');
