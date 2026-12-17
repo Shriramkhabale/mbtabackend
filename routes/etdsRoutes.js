@@ -325,14 +325,22 @@ const retailerCors = (req, res, next) => {
   const resultUrl = process.env.ETDS_FRONTEND_RESULT_URL;
   let allowedOrigin;
   try {
+    // Extract origin (protocol + hostname) from ETDS_FRONTEND_RESULT_URL
+    // e.g., "https://one.mbmitra.in/etds-result" → "https://one.mbmitra.in"
     allowedOrigin = resultUrl ? new URL(resultUrl).origin : null;
   } catch {
     allowedOrigin = null;
   }
+  
   return cors({
-    origin: (origin, callback) => callback(null, Boolean(origin && origin === allowedOrigin)),
+    origin: (origin, callback) => {
+      // Allow if origin matches the frontend origin, or if origin is not present (non-browser requests)
+      const isAllowed = !origin || (origin === allowedOrigin);
+      callback(null, isAllowed);
+    },
     methods: ['GET', 'POST', 'OPTIONS'],
-    allowedHeaders: ['Authorization', 'Content-Type']
+    allowedHeaders: ['Authorization', 'Content-Type'],
+    credentials: true
   })(req, res, next);
 };
 
