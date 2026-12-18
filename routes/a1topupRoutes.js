@@ -68,6 +68,7 @@ router.post('/callback', a1topupController.handleCallback);
  * Query: ?category=prepaid|dth|postpaid|electricity|gas|fastag|giftcard
  */
 router.get('/operators', a1topupController.listOperators);
+router.get('/circles', a1topupController.listCircles);
 
 // ===== AUTHENTICATED ENDPOINTS =====
 
@@ -77,6 +78,7 @@ router.get('/operators', a1topupController.listOperators);
  * Body: { number, amount, operatorcode, circlecode, [value1] }
  */
 router.post('/recharge', verifyRetailerAuth, a1topupController.submitRecharge);
+router.post('/plans', verifyRetailerAuth, a1topupController.fetchMobilePlans);
 
 /**
  * POST /api/a1topup/status

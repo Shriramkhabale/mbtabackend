@@ -17,6 +17,8 @@ const {
 const User = require('../models/User');
 const A1TopupTransaction = require('../models/A1TopupTransaction');
 const { getOperatorByCode, OPERATORS } = require('../config/a1topupOperators');
+const { CIRCLES } = require('../config/a1topupCircles');
+const { fetchMobilePlans } = require('../services/a1planService');
 
 /**
  * POST /api/a1topup/recharge
@@ -458,3 +460,46 @@ exports.listOperators = async (req, res) => {
         });
     }
 };
+
+/**
+ * POST /api/a1topup/plans
+ * Fetch prepaid mobile plans from the separate A1 Plan API.
+ */
+exports.fetchMobilePlans = async (req, res) => {
+    try {
+        const operatorcode = String(req.body?.operatorcode || '').trim().toUpperCase();
+        const circlecode = String(req.body?.circlecode || '').trim();
+        const operator = getOperatorByCode(operatorcode);
+
+        if (!operatorcode || !circlecode || !operator || operator.category !== 'prepaid') {
+            return res.status(400).json({
+                success: false,
+                message: 'A supported prepaid operator and recharge circle are required'
+            });
+        }
+
+        const categoryPermission = 'recharge.mobilePrepaid';
+        const permissions = req.user?.permissions || [];
+        if (!permissions.includes('rechargeModule') &&
+            !permissions.includes(categoryPermission)) {
+            return res.status(403).json({
+                success: false,
+                message: 'You do not have permission to view prepaid recharge plans'
+            });
+        }
+
+        const result = await fetchMobilePlans(operatorcode, circlecode);
+        return res.json({ success: true, ...result });
+    } catch (error) {
+        console.error('[A1Topup Controller] fetchMobilePlans failed');
+        return res.status(502).json({
+            success: false,
+            message: error.message || 'Unable to retrieve prepaid plans'
+        });
+    }
+};
+
+exports.listCircles = (_req, res) => res.json({
+    success: true,
+    circles: CIRCLES
+});
