@@ -49,6 +49,8 @@ const pdfToolsRoutes = require('./routes/pdfToolsRoutes');
 const crmRoutes = require('./routes/crmRoutes');
 const { router: statusApiRoutes } = require('./routes/statusApiRoutes');
 const supportTicketRoutes = require('./routes/supportTicketRoutes');
+const a1topupRoutes = require('./routes/a1topupRoutes');
+const rechargeMenuRoutes = require('./routes/rechargeMenuRoutes');
 
 // ETDS callback is public and intentionally registered before global CORS/body parsing.
 app.use('/api/etds', etdsRoutes);
@@ -103,6 +105,12 @@ app.use('/api/holiday-packages', require('./routes/holidayPackageRoutes'));
 app.use('/api/marketplace', require('./routes/marketplaceRoutes'));
 app.use('/api/files', require('./routes/fileStorageRoutes'));
 app.use('/api/admin', adminRoutes);
+
+// A1Topup Recharge Routes
+app.use('/api/a1topup', a1topupRoutes);
+
+// Recharge Menu Routes (Admin)
+app.use('/api/recharge-menu', rechargeMenuRoutes);
 
 // Direct PaySprint Live Webhook Callback Endpoint
 const { handlePaySprintCallback } = require('./routes/directPaymentRoutes');

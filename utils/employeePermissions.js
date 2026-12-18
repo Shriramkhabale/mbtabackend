@@ -121,18 +121,37 @@ const PERMISSION_CATALOG = [
     ]
   },
   {
+    id: 'recharge',
+    title: 'F. Recharge Services',
+    icon: '📱',
+    description: 'Mobile prepaid, DTH, postpaid, electricity, gas, FASTag, and gift card recharges',
+    requiredParentKeys: ['rechargeModule', 'recharge.view'],
+    permissions: [
+      { id: 'recharge.access', label: 'Access Recharge Services', default: false },
+      { id: 'recharge.view', label: 'View Recharge Services', default: false },
+      { id: 'recharge.mobilePrepaid', label: 'Mobile Prepaid Recharge', default: false },
+      { id: 'recharge.dth', label: 'DTH Recharge', default: false },
+      { id: 'recharge.postpaid', label: 'Postpaid Bills', default: false },
+      { id: 'recharge.electricity', label: 'Electricity Bills', default: false },
+      { id: 'recharge.gas', label: 'Gas Bills', default: false },
+      { id: 'recharge.fastag', label: 'FASTag Recharge', default: false },
+      { id: 'recharge.giftcard', label: 'Gift Cards', default: false },
+      { id: 'recharge.history', label: 'View Recharge History', default: false },
+      { id: 'recharge.complaint', label: 'Raise Complaints', default: false },
+      { id: 'recharge.dispute', label: 'Raise Disputes', default: false }
+    ]
+  },
+  {
     id: 'walletAndServices',
-    title: 'F. Wallet & Other Services',
+    title: 'G. Wallet & Other Services',
     icon: '💰',
     description: 'Wallet operations, balance, remittances, and quick navigation',
     requiredParentKeys: ['walletModule', 'quickLinksModule'],
     permissions: [
       { id: 'wallet.points', label: 'Wallet Points', default: false },
       { id: 'wallet.addAmount', label: 'Add Amount (Requisition)', default: false },
-      { id: 'wallet.recharge', label: 'Recharge Service', default: false },
       { id: 'wallet.travels', label: 'Travels Booking', default: false },
       { id: 'wallet.dmt', label: 'DMT (Domestic Money Transfer)', default: false },
-      { id: 'wallet.dth', label: 'DTH Recharge', default: false },
       { id: 'wallet.ledger', label: 'Wallet Ledger & History', default: false },
       { id: 'quicklinks.access', label: 'Quick Links Access', default: false }
     ]
