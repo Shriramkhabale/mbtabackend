@@ -62,6 +62,20 @@ const DEFAULT_ALL_USER_PERMISSIONS = [
     'wallet.requisition',
     'wallet.history',
 
+    // Recharge (A1Topup)
+    'rechargeModule',
+    'recharge.view',
+    'recharge.mobilePrepaid',
+    'recharge.dth',
+    'recharge.postpaid',
+    'recharge.electricity',
+    'recharge.gas',
+    'recharge.fastag',
+    'recharge.giftcard',
+    'recharge.history',
+    'recharge.complaint',
+    'recharge.dispute',
+
     // Ledger
     'ledgerModule',
     'ledger.view',

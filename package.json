@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "nodemon index.js",
-    "test": "node --test routes/etdsRoutes.test.js routes/statusApiRoutes.test.js test/cloudinaryConfig.test.js"
+    "test": "node --test routes/etdsRoutes.test.js routes/statusApiRoutes.test.js test/cloudinaryConfig.test.js test/a1topupService.test.js"
   },
   "keywords": [],
   "author": "",
