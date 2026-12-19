@@ -23,33 +23,15 @@ const getA1TopupConfig = (modeOverride) => {
         throw new Error('A1TOPUP_API_TOKEN not configured in environment');
     }
 
-    const baseUrl = (mode === 'live'
-        ? (process.env.A1TOPUP_LIVE_BASE_URL || 'https://business.a1topup.com/recharge')
-        : (process.env.A1TOPUP_SANDBOX_BASE_URL || 'https://business.a1topup.com/sandbox')
-    ).trim().replace(/\/+$/, '');
-
-    let parsedBaseUrl;
-    try {
-        parsedBaseUrl = new URL(baseUrl);
-    } catch {
-        throw new Error('A1Topup base URL must be a valid absolute URL');
-    }
-    const expectedBasePath = mode === 'live' ? '/recharge' : '/sandbox';
-    const normalizedBasePath = parsedBaseUrl.pathname.replace(/\/+$/, '');
-    if (parsedBaseUrl.protocol !== 'https:' ||
-        parsedBaseUrl.hostname !== 'business.a1topup.com' ||
-        parsedBaseUrl.port ||
-        normalizedBasePath !== expectedBasePath ||
-        parsedBaseUrl.username || parsedBaseUrl.password ||
-        parsedBaseUrl.search || parsedBaseUrl.hash) {
-        throw new Error('A1Topup base URL must match the documented HTTPS provider endpoint without credentials, query, or fragment');
-    }
+    const baseUrl = mode === 'live'
+        ? 'https://business.a1topup.com/recharge'
+        : 'https://business.a1topup.com/sandbox';
 
     return {
         mode,
         token,
         baseUrl,
-        providerOrigin: parsedBaseUrl.origin,
+        providerOrigin: 'https://business.a1topup.com',
         isLive: mode === 'live',
         isSandbox: mode === 'sandbox'
     };

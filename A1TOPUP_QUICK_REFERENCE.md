@@ -7,9 +7,8 @@
 # Add to .env
 A1TOPUP_MODE=sandbox
 A1TOPUP_API_TOKEN=YOUR_TOKEN
-A1TOPUP_SANDBOX_BASE_URL=https://business.a1topup.com/sandbox
-A1TOPUP_LIVE_BASE_URL=https://business.a1topup.com/recharge
 ```
+The backend selects the documented endpoint from `A1TOPUP_MODE`; Plan API URLs are separate.
 
 ### 2. Start Server
 ```bash
