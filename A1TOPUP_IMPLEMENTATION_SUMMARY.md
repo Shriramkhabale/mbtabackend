@@ -118,8 +118,6 @@
   ```
   A1TOPUP_MODE=sandbox
   A1TOPUP_API_TOKEN=YOUR_A1TOPUP_API_TOKEN_HERE
-  A1TOPUP_SANDBOX_BASE_URL=https://business.a1topup.com/sandbox
-  A1TOPUP_LIVE_BASE_URL=https://business.a1topup.com/recharge
   ```
 
 ---

@@ -63,5 +63,30 @@ test('fetches and briefly caches sandbox plans using provider circle mapping', a
                 process.env[key] = previousEnvironment[key];
             }
         });
+
+    }
+});
+
+test('reports the exact missing live plan API credential variables', async () => {
+    const previousEnvironment = Object.fromEntries(
+        environmentKeys.map((key) => [key, process.env[key]])
+    );
+    process.env.A1PLAN_MODE = 'live';
+    delete process.env.A1PLAN_API_USERNAME;
+    delete process.env.A1PLAN_API_PASSWORD;
+
+    try {
+        await assert.rejects(
+            fetchMobilePlans('RC', '5'),
+            /A1PLAN_API_USERNAME, A1PLAN_API_PASSWORD/
+        );
+    } finally {
+        environmentKeys.forEach((key) => {
+            if (previousEnvironment[key] === undefined) {
+                delete process.env[key];
+            } else {
+                process.env[key] = previousEnvironment[key];
+            }
+        });
     }
 });

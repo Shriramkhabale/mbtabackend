@@ -20,8 +20,15 @@ const getA1PlanConfig = () => {
         ? String(process.env.A1PLAN_SANDBOX_PASSWORD || 'sandbox123').trim()
         : String(process.env.A1PLAN_API_PASSWORD || '').trim();
 
-    if (!username || !password) {
-        throw new Error('A1 Plan API username and password are required');
+    const missingCredentials = [];
+    if (!username) {
+        missingCredentials.push(isSandbox ? 'A1PLAN_SANDBOX_USERNAME' : 'A1PLAN_API_USERNAME');
+    }
+    if (!password) {
+        missingCredentials.push(isSandbox ? 'A1PLAN_SANDBOX_PASSWORD' : 'A1PLAN_API_PASSWORD');
+    }
+    if (missingCredentials.length) {
+        throw new Error(`Missing required A1 Plan API environment variable(s): ${missingCredentials.join(', ')}`);
     }
 
     const baseUrl = (

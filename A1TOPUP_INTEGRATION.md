@@ -37,9 +37,8 @@ backend/
 # A1Topup Configuration
 A1TOPUP_MODE=sandbox                                    # or 'live'
 A1TOPUP_API_TOKEN=YOUR_A1TOPUP_API_TOKEN_HERE          # From business dashboard
-A1TOPUP_SANDBOX_BASE_URL=https://business.a1topup.com/sandbox
-A1TOPUP_LIVE_BASE_URL=https://business.a1topup.com/recharge
 ```
+The backend selects the documented A1Topup endpoint from `A1TOPUP_MODE`.
 
 ### Configuration Priority
 1. Set `A1TOPUP_MODE=sandbox` for testing
@@ -373,7 +372,6 @@ Refund triggered immediately
 ### Configuration
 ```
 A1TOPUP_MODE=sandbox
-A1TOPUP_SANDBOX_BASE_URL=https://business.a1topup.com/sandbox
 Sandbox Balance: Always 10000.00
 ```
 
