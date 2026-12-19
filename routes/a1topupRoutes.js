@@ -70,6 +70,13 @@ router.post('/callback', a1topupController.handleCallback);
 router.get('/operators', a1topupController.listOperators);
 router.get('/circles', a1topupController.listCircles);
 
+/**
+ * GET /api/a1topup/detect-operator?number=9876543210
+ * Auto-detect operator and circle from a mobile number (A1Plan API)
+ * Public endpoint — no auth needed
+ */
+router.get('/detect-operator', a1topupController.detectOperatorCircle);
+
 // ===== AUTHENTICATED ENDPOINTS =====
 
 /**
