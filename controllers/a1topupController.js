@@ -515,11 +515,20 @@ exports.fetchMobilePlans = async (req, res) => {
  */
 exports.detectOperatorCircle = async (req, res) => {
     try {
-        const number = String(req.query.number || '').trim().replace(/\D/g, '');
+        const number = String(req.query.number || '').trim();
         if (!/^\d{10}$/.test(number)) {
             return res.status(400).json({
                 success: false,
                 message: 'A 10-digit mobile number is required'
+            });
+        }
+
+        const permissions = req.user?.permissions || [];
+        if (!permissions.includes('rechargeModule') &&
+            !permissions.includes('recharge.mobilePrepaid')) {
+            return res.status(403).json({
+                success: false,
+                message: 'You do not have permission to detect prepaid mobile operators'
             });
         }
 
@@ -535,8 +544,8 @@ exports.detectOperatorCircle = async (req, res) => {
         });
 
     } catch (error) {
-        // Non-fatal: frontend will just leave operator unselected
-        return res.status(200).json({
+        console.error('[A1Topup Controller] detectOperatorCircle failed:', error.message);
+        return res.status(502).json({
             success: false,
             message: error.message || 'Could not detect operator automatically'
         });
