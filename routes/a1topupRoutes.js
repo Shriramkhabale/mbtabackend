@@ -73,9 +73,9 @@ router.get('/circles', a1topupController.listCircles);
 /**
  * GET /api/a1topup/detect-operator?number=9876543210
  * Auto-detect operator and circle from a mobile number (A1Plan API)
- * Public endpoint — no auth needed
+ * Requires an approved retailer session because this lookup uses the A1 Plan API.
  */
-router.get('/detect-operator', a1topupController.detectOperatorCircle);
+router.get('/detect-operator', verifyRetailerAuth, a1topupController.detectOperatorCircle);
 
 // ===== AUTHENTICATED ENDPOINTS =====
 

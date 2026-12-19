@@ -104,35 +104,40 @@ const fetchOperatorCircle = async (mobileNumber) => {
         throw new Error(data.Message || data.MESSAGE || 'Could not detect operator for this number');
     }
 
-    // Map A1Plan OpCode → A1Topup operator code
-    // A1Plan uses: AIRTEL, JIO, VODAFONE-IDEA (VI), BSNL, etc.
-    const opCodeMap = {
-        'AIRTEL':         'A',
-        'AIRTELPREPAID':  'A',
-        'JIO':            'RC',
-        'RELIANCEJIO':    'RC',
-        'VODAFONE-IDEA':  'V',
-        'VODAFONE':       'V',
-        'IDEA':           'I',
-        'VI':             'V',
-        'BSNL':           'BT',
-        'BSNLSMS':        'BR',
-        'TATA':           'BT',
-        'MTNL':           'LMT'
+    const rawOpCode = String(data.OpCode || data.OPCODE || '').trim().toUpperCase();
+    const normalizedOperator = String(data.Operator || data.OPERATOR || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '');
+    const operatorAliases = {
+        AIRTEL: 'A',
+        AIRTELPREPAID: 'A',
+        JIO: 'RC',
+        RELIANCEJIO: 'RC',
+        VODAFONEIDEA: 'V',
+        VODAFONE: 'V',
+        IDEA: 'I',
+        VI: 'V',
+        BSNLSTV: 'BR',
+        BSNLTOPUP: 'BT'
     };
-
-    const rawOpCode = String(data.OpCode || data.OPCODE || '').trim().toUpperCase().replace(/\s+/g, '');
-    const a1topupCode = opCodeMap[rawOpCode] || null;
+    const operatorCode = getOperatorByCode(rawOpCode)?.category === 'prepaid'
+        ? rawOpCode
+        : operatorAliases[normalizedOperator];
+    if (!operatorCode || getOperatorByCode(operatorCode)?.category !== 'prepaid') {
+        throw new Error('A1 Plan API returned an unsupported prepaid operator');
+    }
 
     // Map A1Plan CircleCode → A1Topup recharge circle code
-    // A1Plan returns planCircleCode (e.g. "90" for Maharashtra)
-    // We need to find our circle whose planCircleCode matches
     const { CIRCLES } = require('../config/a1topupCircles');
     const planCircleCode = String(data.CircleCode || data.CIRCLECODE || '').trim();
     const matchedCircle = CIRCLES.find(c => c.planCircleCode === planCircleCode);
+    if (!matchedCircle) {
+        throw new Error('A1 Plan API returned an unsupported telecom circle');
+    }
 
     return {
-        operatorCode:  a1topupCode,
+        operatorCode,
         operatorName:  String(data.Operator || data.OPERATOR || rawOpCode),
         circleName:    String(data.Circle   || data.CIRCLE   || ''),
         circleCode:    matchedCircle ? matchedCircle.code : '0',
