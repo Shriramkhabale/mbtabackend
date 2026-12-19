@@ -73,6 +73,74 @@ const parseProviderResponse = (data) => {
     throw new Error('A1 Plan API returned an invalid response');
 };
 
+/**
+ * Fetch operator and circle for a mobile number using A1Plan API.
+ * API: GET https://a1planapi.com/planapi/operatorCircleFetch
+ *      ?username=&pwd=&mobileno=10-digit-number
+ *
+ * Returns: { operatorCode, operatorName, circleName, circleCode }
+ */
+const fetchOperatorCircle = async (mobileNumber) => {
+    const mobile = String(mobileNumber || '').trim().replace(/\D/g, '');
+    if (!/^\d{10}$/.test(mobile)) {
+        throw new Error('A valid 10-digit mobile number is required');
+    }
+
+    const config = getA1PlanConfig();
+
+    const response = await axios.get(`${config.baseUrl}/operatorCircleFetch`, {
+        params: {
+            username: config.username,
+            pwd:      config.password,
+            mobileno: mobile
+        },
+        timeout: 8000
+    });
+
+    const data = parseProviderResponse(response.data);
+
+    // ERROR: "0" means success per A1Plan docs
+    if (String(data.ERROR) !== '0' || String(data.STATUS) !== '1') {
+        throw new Error(data.Message || data.MESSAGE || 'Could not detect operator for this number');
+    }
+
+    // Map A1Plan OpCode → A1Topup operator code
+    // A1Plan uses: AIRTEL, JIO, VODAFONE-IDEA (VI), BSNL, etc.
+    const opCodeMap = {
+        'AIRTEL':         'A',
+        'AIRTELPREPAID':  'A',
+        'JIO':            'RC',
+        'RELIANCEJIO':    'RC',
+        'VODAFONE-IDEA':  'V',
+        'VODAFONE':       'V',
+        'IDEA':           'I',
+        'VI':             'V',
+        'BSNL':           'BT',
+        'BSNLSMS':        'BR',
+        'TATA':           'BT',
+        'MTNL':           'LMT'
+    };
+
+    const rawOpCode = String(data.OpCode || data.OPCODE || '').trim().toUpperCase().replace(/\s+/g, '');
+    const a1topupCode = opCodeMap[rawOpCode] || null;
+
+    // Map A1Plan CircleCode → A1Topup recharge circle code
+    // A1Plan returns planCircleCode (e.g. "90" for Maharashtra)
+    // We need to find our circle whose planCircleCode matches
+    const { CIRCLES } = require('../config/a1topupCircles');
+    const planCircleCode = String(data.CircleCode || data.CIRCLECODE || '').trim();
+    const matchedCircle = CIRCLES.find(c => c.planCircleCode === planCircleCode);
+
+    return {
+        operatorCode:  a1topupCode,
+        operatorName:  String(data.Operator || data.OPERATOR || rawOpCode),
+        circleName:    String(data.Circle   || data.CIRCLE   || ''),
+        circleCode:    matchedCircle ? matchedCircle.code : '0',
+        rawOpCode,
+        planCircleCode
+    };
+};
+
 const fetchMobilePlans = async (operatorCode, rechargeCircleCode) => {
     const normalizedOperatorCode = String(operatorCode || '').trim().toUpperCase();
     const operator = getOperatorByCode(normalizedOperatorCode);
@@ -127,4 +195,4 @@ const fetchMobilePlans = async (operatorCode, rechargeCircleCode) => {
     return result;
 };
 
-module.exports = { getA1PlanConfig, fetchMobilePlans };
+module.exports = { getA1PlanConfig, fetchMobilePlans, fetchOperatorCircle };

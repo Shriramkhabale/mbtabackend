@@ -11,14 +11,15 @@ const {
     raiseComplaint,
     raiseDispute,
     checkDisputeStatus,
-    getTransactionHistory
+    getTransactionHistory,
+    translateProviderError
 } = require('../services/a1topupService');
 
 const User = require('../models/User');
 const A1TopupTransaction = require('../models/A1TopupTransaction');
 const { getOperatorByCode, OPERATORS } = require('../config/a1topupOperators');
 const { CIRCLES } = require('../config/a1topupCircles');
-const { fetchMobilePlans } = require('../services/a1planService');
+const { fetchMobilePlans, fetchOperatorCircle } = require('../services/a1planService');
 
 /**
  * POST /api/a1topup/recharge
@@ -104,9 +105,17 @@ exports.submitRecharge = async (req, res) => {
             value1: value1 || null
         });
 
+        // Translate cryptic provider messages to human-readable ones
+        const failureReason = result.transaction?.failureReason || '';
+        const rawOpid = result.transaction?.a1topupInitialResponse?.opid || failureReason || '';
+        const translatedMsg = translateProviderError(rawOpid);
+        const userMessage = !result.success
+            ? (translatedMsg || result.message || 'Recharge failed')
+            : (result.message || 'Request submitted');
+
         return res.status(result.success ? 200 : 400).json({
             success: result.success,
-            message: result.message,
+            message: userMessage,
             status: result.status,
             walletBalance: result.transaction.walletBalanceAfter,
             orderid: result.transaction.mbOrderId,
@@ -495,6 +504,41 @@ exports.fetchMobilePlans = async (req, res) => {
         return res.status(502).json({
             success: false,
             message: error.message || 'Unable to retrieve prepaid plans'
+        });
+    }
+};
+
+/**
+ * GET /api/a1topup/detect-operator?number=9876543210
+ * Auto-detect operator and circle for a mobile number using A1Plan API.
+ * No auth required — number lookup is not sensitive.
+ */
+exports.detectOperatorCircle = async (req, res) => {
+    try {
+        const number = String(req.query.number || '').trim().replace(/\D/g, '');
+        if (!/^\d{10}$/.test(number)) {
+            return res.status(400).json({
+                success: false,
+                message: 'A 10-digit mobile number is required'
+            });
+        }
+
+        const result = await fetchOperatorCircle(number);
+
+        return res.json({
+            success: true,
+            number,
+            operatorCode: result.operatorCode,
+            operatorName: result.operatorName,
+            circleName:   result.circleName,
+            circleCode:   result.circleCode
+        });
+
+    } catch (error) {
+        // Non-fatal: frontend will just leave operator unselected
+        return res.status(200).json({
+            success: false,
+            message: error.message || 'Could not detect operator automatically'
         });
     }
 };

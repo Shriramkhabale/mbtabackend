@@ -211,6 +211,25 @@ const parseProviderResponse = (data) => {
     return {};
 };
 
+/**
+ * Translate raw A1Topup opid/message to a human-readable failure reason.
+ * This prevents cryptic messages like "Request submitted" from reaching the user.
+ */
+const translateProviderError = (opid) => {
+    const raw = String(opid || '').trim().toLowerCase();
+    if (!raw) return null;
+    if (/authentication fail/i.test(raw)) return 'API token authentication failed. Please contact the administrator.';
+    if (/invalid ip/i.test(raw))          return 'Server IP is not whitelisted on A1Topup. Please contact the administrator.';
+    if (/unauthorised access/i.test(raw)) return 'Unauthorised access. Your account may not have API access enabled.';
+    if (/paramenter is missing|parameter is missing/i.test(raw)) return 'A required parameter was missing. Please try again.';
+    if (/error code.*1001|unknown.*operator/i.test(raw)) return 'Unknown or unsupported operator code.';
+    if (/minimum amount/i.test(raw))      return 'Amount is below the minimum allowed (₹10).';
+    if (/low balance/i.test(raw))         return 'Provider wallet balance is low. Please contact the administrator.';
+    if (/operator down|service unavail/i.test(raw)) return 'Operator is currently unavailable. Please try again later.';
+    if (/request submitted/i.test(raw))   return 'The recharge could not be submitted. Please verify the number and operator, then try again.';
+    return null; // return null means keep original opid as-is
+};
+
 const normalizeProviderStatus = (status) => String(status || '').trim().toLowerCase();
 
 const callA1TopupStatus = async (config, mbOrderId) => {
@@ -383,9 +402,8 @@ const applyProviderStatus = async (mbOrderId, providerStatus, providerResponse, 
                     transaction.reconciliationReason = 'Provider reports failure after transaction was marked successful; manual review required.';
                 } else {
                     transaction.status = 'Failed';
-                    transaction.failureReason = providerResponse.opid ||
-                        providerResponse.message ||
-                        'A1Topup reported failure';
+                    const rawReason = providerResponse.opid || providerResponse.message || 'A1Topup reported failure';
+                    transaction.failureReason = translateProviderError(rawReason) || rawReason;
                     await refundCustomerWallet(transaction, session);
                 }
             } else {
@@ -581,5 +599,6 @@ module.exports = {
     raiseComplaint,
     raiseDispute,
     checkDisputeStatus,
-    getTransactionHistory
+    getTransactionHistory,
+    translateProviderError
 };
