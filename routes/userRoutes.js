@@ -812,4 +812,150 @@ router.patch('/:userId/paysprint-onboard', async (req, res) => {
     }
 });
 
+// Profile Access OTP: Send OTP to logged-in retailer's registered mobile
+const profileOtpAttempts = new Map();
+const profileOtpCooldown = new Map();
+
+router.post('/profile/send-otp', async (req, res) => {
+    try {
+        const userId = (req.body?.userId || req.headers['x-user-id'] || '').trim();
+        if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized.' });
+
+        const user = await User.findOne({ userId }).lean();
+        if (!user || !user.mobile) {
+            return res.status(404).json({ success: false, message: 'Registered mobile number not found.' });
+        }
+
+        const now = Date.now();
+        const lastSent = profileOtpCooldown.get(userId) || 0;
+        if (now - lastSent < 60000) {
+            const waitSec = Math.ceil((60000 - (now - lastSent)) / 1000);
+            return res.status(429).json({ success: false, message: `Please wait ${waitSec}s before resending OTP.` });
+        }
+
+        const otp = String(Math.floor(100000 + Math.random() * 900000));
+        otpStore.set(`profile:${userId}`, otp);
+        otpExpiresAt.set(`profile:${userId}`, now + 5 * 60 * 1000);
+        profileOtpAttempts.set(`profile:${userId}`, 0);
+        profileOtpCooldown.set(userId, now);
+
+        const mobileStr = String(user.mobile).trim();
+        const cleanMobile = mobileStr.replace(/^\+?91/, '').replace(/\D/g, '') || mobileStr;
+        const maskedMobile = mobileStr.length >= 4
+            ? `${'*'.repeat(Math.max(0, mobileStr.length - 4))}${mobileStr.slice(-4)}`
+            : '****';
+
+        const username = "Experts";
+        const authkey = "ba9dcdcdfcXX";
+        const senderId = "EXTSKL";
+        const accusage = "1";
+        const message = encodeURIComponent(`Your Verification Code for login is ${otp}. - Expertskill Technology.`);
+        const url = `https://mobicomm.dove-sms.com//submitsms.jsp?user=${username}&key=${authkey}&mobile=+91${cleanMobile}&message=${message}&accusage=${accusage}&senderid=${senderId}`;
+
+        try {
+            const response = await fetch(url);
+            if (!response.ok) throw new Error(`SMS provider returned HTTP ${response.status}.`);
+        } catch (smsError) {
+            profileOtpCooldown.delete(userId);
+            console.error('[PROFILE OTP] SMS API Error:', smsError);
+            return res.status(502).json({ success: false, message: 'Unable to send OTP by SMS. Please try again later.' });
+        }
+
+        console.log(`[PROFILE OTP] Sent via SMS to ${maskedMobile} for ${userId}`);
+        return res.json({
+            success: true,
+            message: `OTP sent to registered mobile ${maskedMobile}`,
+            maskedMobile,
+            expiresInSeconds: 300,
+        });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: 'Failed to send OTP.' });
+    }
+});
+
+// Profile Access OTP: Verify OTP and return view-only profile
+router.post('/profile/verify-otp', async (req, res) => {
+    try {
+        const userId = (req.body?.userId || req.headers['x-user-id'] || '').trim();
+        const otp = String(req.body?.otp || '').trim();
+        if (!userId || !otp) {
+            return res.status(400).json({ success: false, message: 'User ID and OTP are required.' });
+        }
+
+        const key = `profile:${userId}`;
+        const savedOtp = otpStore.get(key);
+        const expiresAt = otpExpiresAt.get(key) || 0;
+
+        if (!savedOtp || Date.now() > expiresAt) {
+            otpStore.delete(key);
+            otpExpiresAt.delete(key);
+            return res.status(400).json({ success: false, message: 'OTP expired or not requested. Please request a new OTP.' });
+        }
+
+        const attempts = (profileOtpAttempts.get(key) || 0) + 1;
+        if (attempts > 5) {
+            otpStore.delete(key);
+            otpExpiresAt.delete(key);
+            return res.status(429).json({ success: false, message: 'Maximum OTP attempts exceeded. Please request a new OTP.' });
+        }
+        profileOtpAttempts.set(key, attempts);
+
+        if (savedOtp !== otp) {
+            return res.status(400).json({ success: false, message: 'Invalid OTP. Please try again.' });
+        }
+
+        otpStore.delete(key);
+        otpExpiresAt.delete(key);
+        profileOtpAttempts.delete(key);
+
+        const user = await User.findOne({ userId }).select('-password').lean();
+        if (!user) return res.status(404).json({ success: false, message: 'Retailer not found.' });
+
+        const maskTail = (val) => {
+            const s = String(val || '').trim();
+            if (!s) return 'Not Available';
+            return s.length > 4 ? `${'*'.repeat(s.length - 4)}${s.slice(-4)}` : '****';
+        };
+
+        return res.json({
+            success: true,
+            profile: {
+                retailerDetails: {
+                    agentCategory: user.role || 'retailer',
+                    agencyName: user.shopName || 'Not Available',
+                    agencyCode: user.userId || 'Not Available',
+                    retailerId: user.retailerId || user.userId || 'Not Available',
+                    fullName: user.name || 'Not Available',
+                    registeredMobile: user.mobile || 'Not Available',
+                    email: user.email || 'Not Available',
+                    registeredAddress: user.businessAddress || 'Not Available',
+                    registrationDate: user.createdAt || null,
+                    accountStatus: user.status || 'Not Available',
+                },
+                businessGst: {
+                    companyName: user.shopName || 'Not Available',
+                    panNumber: maskTail(user.panNumber),
+                    shopAddress: user.businessAddress || 'Not Available',
+                },
+                kycVerification: {
+                    paySprintOnboarded: user.isPaySprintOnboarded ? 'Verified / Onboarded' : 'Pending',
+                    accountStatus: user.status || 'Pending',
+                },
+                bankDetails: {
+                    accountHolderName: user.name || 'Not Available',
+                    accountNumber: maskTail(user.bankAccountNumber),
+                    ifsc: user.ifscCode || 'Not Available',
+                    bankName: user.bankName || 'Not Available',
+                },
+                profileOptions: {
+                    walletBalance: Number(user.walletBalance || 0),
+                    permissions: user.permissions || {},
+                },
+            },
+        });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: 'Failed to verify OTP.' });
+    }
+});
+
 module.exports = router;

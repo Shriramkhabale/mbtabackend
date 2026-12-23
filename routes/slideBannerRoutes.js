@@ -8,12 +8,14 @@ const WalletTransaction = require('../models/WalletTransaction');
 const SlideBanner = require('../models/SlideBanner');
 const BannerCategory = require('../models/BannerCategory');
 const BannerDownload = require('../models/BannerDownload');
+const multer = require('multer');
+const { S3Client, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const { verifySessionToken } = require('../utils/sessionToken');
-const { createUpload, deleteCloudinaryFile } = require('../cloudinaryConfig');
 
 const UPLOAD_DIR = path.join(__dirname, '..', 'uploads', 'banners');
 
-const upload = createUpload('mbta/slides-banners', {
+const upload = multer({
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (['image/jpeg', 'image/jpg', 'image/png'].includes(file.mimetype)) {
@@ -24,12 +26,53 @@ const upload = createUpload('mbta/slides-banners', {
   }
 });
 
-const cleanupCloudinaryUpload = async (file) => {
-  if (!file) return;
+let publicR2Client = null;
+const getPublicR2Client = () => {
+  if (!publicR2Client) {
+    publicR2Client = new S3Client({
+      region: 'auto',
+      endpoint: process.env.R2_PUBLIC_ENDPOINT.trim(),
+      credentials: {
+        accessKeyId: process.env.R2_PUBLIC_ACCESS_KEY_ID.trim(),
+        secretAccessKey: process.env.R2_PUBLIC_SECRET_ACCESS_KEY.trim(),
+      },
+    });
+  }
+  return publicR2Client;
+};
+
+const uploadSlideBannerToPublicR2 = async (file) => {
+  const safeName = path.basename(file.originalname || 'banner').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const key = `mbta/slide-banners/${Date.now()}_${safeName}`;
+  const bucket = process.env.R2_PUBLIC_BUCKET_NAME.trim();
+  const baseUrl = process.env.R2_PUBLIC_BASE_URL.trim().replace(/\/+$/, '');
+  await getPublicR2Client().send(new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    Body: file.buffer,
+    ContentType: file.mimetype || 'application/octet-stream',
+  }));
+  return `${baseUrl}/${key}`;
+};
+
+const deleteSlideBannerFromPublicR2 = async (url) => {
+  if (!url || typeof url !== 'string') return;
+  let parsed;
   try {
-    await deleteCloudinaryFile(file);
+    parsed = new URL(url);
+  } catch {
+    return;
+  }
+  if (parsed.hostname !== 'assets.mbtravels.in') return;
+  const key = parsed.pathname.replace(/^\/+/, '');
+  if (!key.startsWith('mbta/slide-banners/')) return;
+  try {
+    await getPublicR2Client().send(new DeleteObjectCommand({
+      Bucket: process.env.R2_PUBLIC_BUCKET_NAME.trim(),
+      Key: key,
+    }));
   } catch (error) {
-    console.error('Error removing uploaded slide banner:', error.message);
+    console.error('Error removing slide banner R2 object:', error.message);
   }
 };
 
@@ -203,13 +246,15 @@ router.get('/admin/banners', async (_req, res) => {
 });
 
 router.post('/admin/banners', upload.single('masterBanner'), async (req, res) => {
+  let uploadedR2Url = '';
   try {
     if (!req.file) return res.status(400).json({ message: 'Master banner image (JPG/PNG) is required.' });
     const body = req.body;
+    uploadedR2Url = await uploadSlideBannerToPublicR2(req.file);
     const banner = await SlideBanner.create({
       title: body.title,
       category: body.category,
-      masterFile: req.file.path,
+      masterFile: uploadedR2Url,
       personalisation: body.personalisation ? JSON.parse(body.personalisation) : undefined,
       outputSizes: body.outputSizes ? JSON.parse(body.outputSizes) : [{ label: '1080 × 1080', width: 1080, height: 1080 }],
       price: Number(body.price) || 0,
@@ -218,12 +263,18 @@ router.post('/admin/banners', upload.single('masterBanner'), async (req, res) =>
     });
     res.status(201).json(banner);
   } catch (err) {
+    if (uploadedR2Url) await deleteSlideBannerFromPublicR2(uploadedR2Url);
     res.status(400).json({ message: err.message });
   }
 });
 
 router.put('/admin/banners/:id', upload.single('masterBanner'), async (req, res) => {
+  let uploadedR2Url = '';
   try {
+    const existing = await SlideBanner.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ message: 'Banner not found.' });
+    }
     const body = req.body;
     const update = {
       title: body.title,
@@ -234,23 +285,35 @@ router.put('/admin/banners/:id', upload.single('masterBanner'), async (req, res)
     };
     if (body.personalisation) update.personalisation = typeof body.personalisation === 'string' ? JSON.parse(body.personalisation) : body.personalisation;
     if (body.outputSizes) update.outputSizes = typeof body.outputSizes === 'string' ? JSON.parse(body.outputSizes) : body.outputSizes;
-    if (req.file) update.masterFile = req.file.path;
+    if (req.file) {
+      uploadedR2Url = await uploadSlideBannerToPublicR2(req.file);
+      update.masterFile = uploadedR2Url;
+    }
 
     const updated = await SlideBanner.findByIdAndUpdate(req.params.id, update, { new: true });
-    if (!updated) {
-      await cleanupCloudinaryUpload(req.file);
-      return res.status(404).json({ message: 'Banner not found.' });
+    if (req.file && existing.masterFile && existing.masterFile !== updated.masterFile) {
+      const stillReferenced = await SlideBanner.exists({ masterFile: existing.masterFile });
+      if (!stillReferenced) {
+        await deleteSlideBannerFromPublicR2(existing.masterFile);
+      }
     }
     res.json(updated);
   } catch (err) {
-    await cleanupCloudinaryUpload(req.file);
+    if (uploadedR2Url) await deleteSlideBannerFromPublicR2(uploadedR2Url);
     res.status(400).json({ message: err.message });
   }
 });
 
 router.delete('/admin/banners/:id', async (req, res) => {
   try {
+    const existing = await SlideBanner.findById(req.params.id);
     await SlideBanner.findByIdAndDelete(req.params.id);
+    if (existing?.masterFile) {
+      const stillReferenced = await SlideBanner.exists({ masterFile: existing.masterFile });
+      if (!stillReferenced) {
+        await deleteSlideBannerFromPublicR2(existing.masterFile);
+      }
+    }
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ message: err.message });

@@ -39,6 +39,41 @@ router.get('/videos', resolveRetailer, async (_req, res) => {
   }
 });
 
+router.post('/videos/:id/unlock', resolveRetailer, async (req, res) => {
+  try {
+    const video = await TrainingVideo.findById(req.params.id);
+    if (!video) return res.status(404).json({ message: 'Video not found.' });
+
+    const fee = Number(video.price || 0);
+    if (video.isFree || fee <= 0) {
+      return res.json({ success: true, video });
+    }
+
+    const updatedUser = await User.findOneAndUpdate(
+      { _id: req.retailer._id, walletBalance: { $gte: fee } },
+      { $inc: { walletBalance: -fee } },
+      { new: true }
+    );
+    if (!updatedUser) {
+      return res.status(400).json({ message: `Insufficient wallet balance. Required: ₹${fee}` });
+    }
+
+    await WalletTransaction.create({
+      userId: req.retailer.userId,
+      type: 'DEBIT',
+      amount: fee,
+      balanceBefore: updatedUser.walletBalance + fee,
+      balanceAfter: updatedUser.walletBalance,
+      description: `Paid Training Video: ${video.title}`,
+      status: 'SUCCESS',
+    });
+
+    res.json({ success: true, video, walletBalance: updatedUser.walletBalance });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 router.get('/sessions', resolveRetailer, async (_req, res) => {
   try {
     const sessions = await TrainingSession.find({ status: 'Active' })

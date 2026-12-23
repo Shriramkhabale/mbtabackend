@@ -5,11 +5,12 @@ const fs = require('fs');
 const PdfForm = require('../models/PdfForm');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
-const { createUpload, deleteCloudinaryFile, deleteCloudinaryAsset } = require('../cloudinaryConfig');
+const { deleteCloudinaryAsset } = require('../cloudinaryConfig');
+const { createR2MemoryUpload, uploadFileToR2, getObjectFromR2, deleteObjectFromR2 } = require('../utils/r2Storage');
 
 const pdfFormsDir = path.join(__dirname, '../uploads/pdf-forms');
 
-const upload = createUpload('mbta/pdf-forms', {
+const upload = createR2MemoryUpload({
     limits: { fileSize: 25 * 1024 * 1024 },
     fileFilter: (req, file, cb) => {
         if (file.fieldname === 'pdfFile') {
@@ -39,18 +40,40 @@ const safeUnlink = (storedPath) => {
     }
 };
 
-const cleanupCloudinaryUploads = async (...files) => {
-    for (const file of files.filter(Boolean)) {
-        try {
-            await deleteCloudinaryFile(file);
-        } catch (error) {
-            console.error('Error removing uploaded PDF form asset:', error.message);
+const uploadPdfFormFileToR2 = async (file) => {
+    if (!file || !file.buffer) return '';
+    const safeName = path.basename(file.originalname || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const key = `mbta/pdf-forms/${Date.now()}_${safeName}`;
+    await uploadFileToR2({
+        key,
+        body: file.buffer,
+        contentType: file.mimetype || 'application/octet-stream'
+    });
+    return `r2://${key}`;
+};
+
+const cleanupR2Keys = async (...keys) => {
+    for (const ref of keys.filter(Boolean)) {
+        if (typeof ref === 'string' && ref.startsWith('r2://')) {
+            try {
+                await deleteObjectFromR2(ref.slice(5));
+            } catch (error) {
+                console.error('Error removing uploaded R2 PDF form asset:', error.message);
+            }
         }
     }
 };
 
 const removeStoredAsset = async (storedPath) => {
     if (!storedPath) return;
+    if (storedPath.startsWith('r2://')) {
+        try {
+            await deleteObjectFromR2(storedPath.slice(5));
+        } catch (error) {
+            console.error('Error removing stored R2 PDF form asset:', error.message);
+        }
+        return;
+    }
     if (storedPath.startsWith('/uploads/pdf-forms/')) {
         safeUnlink(storedPath);
         return;
@@ -61,6 +84,26 @@ const removeStoredAsset = async (storedPath) => {
         console.error('Error removing stored PDF form asset:', error.message);
     }
 };
+
+router.get('/:id/asset/:type', async (req, res) => {
+    try {
+        const form = await PdfForm.findById(req.params.id).lean();
+        if (!form) return res.status(404).json({ message: 'PDF Form not found.' });
+        const rawPath = req.params.type === 'img' ? form.img : form.pdfFile;
+        if (!rawPath) return res.status(404).json({ message: 'Asset not found.' });
+        if (rawPath.startsWith('r2://')) {
+            const r2Obj = await getObjectFromR2(rawPath.slice(5));
+            const chunks = [];
+            for await (const chunk of r2Obj.body) chunks.push(chunk);
+            res.set('Content-Type', r2Obj.contentType || (req.params.type === 'img' ? 'image/jpeg' : 'application/pdf'));
+            res.set('Content-Disposition', 'inline');
+            return res.send(Buffer.concat(chunks));
+        }
+        return res.redirect(rawPath);
+    } catch (error) {
+        res.status(500).json({ message: error.message || 'Unable to load asset.' });
+    }
+});
 
 router.get('/file/:filename', (req, res) => {
     const safeName = path.basename(req.params.filename || '');
@@ -87,22 +130,24 @@ router.post('/', (req, res) => {
         }
         const pdf = req.files?.pdfFile?.[0];
         const image = req.files?.image?.[0];
+        let uploadedPdfRef = '';
+        let uploadedImageRef = '';
         try {
             const { title, icon, category, isActive, order, fee } = req.body;
             if (!title || !String(title).trim()) {
-                await cleanupCloudinaryUploads(pdf, image);
                 return res.status(400).json({ message: 'Title is required.' });
             }
             if (!pdf) {
-                await cleanupCloudinaryUploads(image);
                 return res.status(400).json({ message: 'Please upload a valid PDF file.' });
             }
+            uploadedPdfRef = await uploadPdfFormFileToR2(pdf);
+            uploadedImageRef = image ? await uploadPdfFormFileToR2(image) : '';
             const created = await PdfForm.create({
                 title: String(title).trim(),
-                pdfFile: pdf.path,
+                pdfFile: uploadedPdfRef,
                 originalFileName: pdf.originalname,
                 fileSize: pdf.size,
-                img: image ? image.path : '',
+                img: uploadedImageRef,
                 fee: Number(fee) || 0,
                 icon: icon || '📄',
                 category: category || 'form',
@@ -111,7 +156,7 @@ router.post('/', (req, res) => {
             });
             res.status(201).json(created);
         } catch (error) {
-            await cleanupCloudinaryUploads(pdf, image);
+            await cleanupR2Keys(uploadedPdfRef, uploadedImageRef);
             res.status(500).json({ message: error.message });
         }
     });
@@ -139,10 +184,11 @@ router.put('/:id', (req, res) => {
         }
         const pdf = req.files?.pdfFile?.[0];
         const image = req.files?.image?.[0];
+        let uploadedPdfRef = '';
+        let uploadedImageRef = '';
         try {
             const existing = await PdfForm.findById(req.params.id);
             if (!existing) {
-                await cleanupCloudinaryUploads(pdf, image);
                 return res.status(404).json({ message: 'PDF Form not found.' });
             }
             const { title, icon, category, isActive, order, fee } = req.body;
@@ -156,12 +202,14 @@ router.put('/:id', (req, res) => {
             const oldPdfPath = pdf ? existing.pdfFile : '';
             const oldImagePath = image ? existing.img : '';
             if (pdf) {
-                existing.pdfFile = pdf.path;
+                uploadedPdfRef = await uploadPdfFormFileToR2(pdf);
+                existing.pdfFile = uploadedPdfRef;
                 existing.originalFileName = pdf.originalname;
                 existing.fileSize = pdf.size;
             }
             if (image) {
-                existing.img = image.path;
+                uploadedImageRef = await uploadPdfFormFileToR2(image);
+                existing.img = uploadedImageRef;
             }
 
             const updated = await existing.save();
@@ -169,7 +217,7 @@ router.put('/:id', (req, res) => {
             await removeStoredAsset(oldImagePath);
             res.json(updated);
         } catch (error) {
-            await cleanupCloudinaryUploads(pdf, image);
+            await cleanupR2Keys(uploadedPdfRef, uploadedImageRef);
             res.status(500).json({ message: error.message });
         }
     });

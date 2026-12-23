@@ -10,6 +10,7 @@ const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
 const path = require('path');
 const { cloudinary } = require('../cloudinaryConfig');
+const { uploadFileToR2, getObjectFromR2 } = require('../utils/r2Storage');
 const { notifyAdmin, notifyRetailer } = require('../socket/notificationService');
 const { getPythonExecutable } = require('../utils/toolHelpers');
 
@@ -48,20 +49,24 @@ const emitNotificationSafely = (notificationPromise) => {
 const uploadPanAsset = async (asset, folder, publicId) => {
   if (!asset || !asset.startsWith('data:')) return asset || '';
 
-  if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
-    throw new Error('Cloudinary is not configured. Please set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET.');
-  }
+  const match = asset.match(/^data:([^;]+);base64,(.*)$/s);
+  if (!match) throw new Error('Invalid base64 asset data.');
 
-  const result = await cloudinary.uploader.upload(asset, {
-    folder,
-    public_id: publicId,
-    resource_type: 'auto',
-    // Auto-compress & auto-format to reduce file size
-    quality: 'auto',
-    fetch_format: 'auto'
-  });
+  const contentType = match[1].trim();
+  const buffer = Buffer.from(match[2], 'base64');
+  const extMap = {
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'application/pdf': 'pdf',
+  };
+  const ext = extMap[contentType.toLowerCase()] || 'bin';
+  const cleanFolder = String(folder || 'pan').replace(/^\/+|\/+$/g, '');
+  const key = `${cleanFolder}/${publicId}.${ext}`;
 
-  return result.secure_url;
+  await uploadFileToR2({ key, body: buffer, contentType });
+  return `r2://${key}`;
 };
 
 const migrateLegacyPanDocuments = async (application) => {
@@ -969,6 +974,8 @@ router.get('/application/:id/document/:documentKey', async (req, res) => {
       documentUrl = application.photoUrl || details.photoUrl;
     } else if (req.params.documentKey === 'signature') {
       documentUrl = application.signatureUrl || details.signatureUrl;
+    } else if (req.params.documentKey === 'receipt') {
+      documentUrl = application.receiptUrl || '';
     } else {
       const document = application.additionalDocuments.id(req.params.documentKey);
       documentUrl = document?.dataUrl || '';
@@ -984,6 +991,18 @@ router.get('/application/:id/document/:documentKey', async (req, res) => {
       res.set('Content-Type', match[1]);
       res.set('Content-Disposition', 'inline');
       return res.send(Buffer.from(match[2], 'base64'));
+    }
+
+    if (documentUrl.startsWith('r2://')) {
+      const key = documentUrl.slice(5);
+      const r2Obj = await getObjectFromR2(key);
+      const chunks = [];
+      for await (const chunk of r2Obj.body) {
+        chunks.push(chunk);
+      }
+      res.set('Content-Type', r2Obj.contentType || 'application/octet-stream');
+      res.set('Content-Disposition', 'inline');
+      return res.send(Buffer.concat(chunks));
     }
 
     const cloudinaryResponse = await fetch(documentUrl);

@@ -7,6 +7,7 @@ const OfflineWorkApplication = require('../models/OfflineWorkApplication');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
 const { cloudinary } = require('../cloudinaryConfig');
+const { uploadFileToR2, getObjectFromR2 } = require('../utils/r2Storage');
 const { notifyAdmin, notifyRetailer } = require('../socket/notificationService');
 
 const offlineConfigFile = path.join(__dirname, '..', 'offlineTabsConfig.json');
@@ -217,22 +218,28 @@ const emitNotificationSafely = (notificationPromise) => {
 const uploadOfflineAsset = async (asset, folder, publicId) => {
   if (!asset || !asset.startsWith('data:')) return asset || '';
 
-  if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) {
-    try {
-      const result = await cloudinary.uploader.upload(asset, {
-        folder,
-        public_id: publicId,
-        resource_type: 'auto',
-        quality: 'auto',
-        fetch_format: 'auto'
-      });
-      return result.secure_url;
-    } catch (err) {
-      console.warn('Cloudinary upload error in offline work, using dataUrl fallback:', err.message);
-      return asset;
-    }
+  const match = asset.match(/^data:([^;]+);base64,(.*)$/s);
+  if (!match) return asset;
+
+  try {
+    const contentType = match[1].trim();
+    const buffer = Buffer.from(match[2], 'base64');
+    const extMap = {
+      'image/jpeg': 'jpg',
+      'image/jpg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+      'application/pdf': 'pdf',
+    };
+    const ext = extMap[contentType.toLowerCase()] || 'bin';
+    const cleanFolder = String(folder || 'mb_mitra/offline-work').replace(/^\/+|\/+$/g, '');
+    const key = `${cleanFolder}/${publicId}.${ext}`;
+    await uploadFileToR2({ key, body: buffer, contentType });
+    return `r2://${key}`;
+  } catch (err) {
+    console.warn('R2 upload error in offline work, using dataUrl fallback:', err.message);
+    return asset;
   }
-  return asset;
 };
 
 const saveOfflineReceipt = async (receiptDataUrl, ackNumber) => {
@@ -583,6 +590,39 @@ router.delete('/application/:id', async (req, res) => {
   } catch (err) {
     console.error('Error deleting offline application:', err);
     res.status(500).json({ success: false, message: 'Failed to delete application' });
+  }
+});
+
+router.get('/submissions/:id/attachment/:fieldKey', async (req, res) => {
+  try {
+    const submission = await OfflineSubmission.findById(req.params.id).lean();
+    if (!submission) return res.status(404).json({ success: false, message: 'Submission not found.' });
+
+    const val = submission.details?.[req.params.fieldKey];
+    if (!val || typeof val !== 'string') {
+      return res.status(404).json({ success: false, message: 'Attachment not found.' });
+    }
+
+    if (val.startsWith('r2://')) {
+      const r2Obj = await getObjectFromR2(val.slice(5));
+      const chunks = [];
+      for await (const chunk of r2Obj.body) chunks.push(chunk);
+      res.set('Content-Type', r2Obj.contentType || 'application/octet-stream');
+      res.set('Content-Disposition', 'inline');
+      return res.send(Buffer.concat(chunks));
+    }
+
+    if (val.startsWith('data:')) {
+      const match = val.match(/^data:([^;]+);base64,(.*)$/s);
+      if (!match) return res.status(400).json({ success: false, message: 'Invalid attachment data.' });
+      res.set('Content-Type', match[1]);
+      res.set('Content-Disposition', 'inline');
+      return res.send(Buffer.from(match[2], 'base64'));
+    }
+
+    return res.redirect(val);
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message || 'Unable to load attachment.' });
   }
 });
 
