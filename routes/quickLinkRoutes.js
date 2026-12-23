@@ -3,7 +3,8 @@ const router = express.Router();
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
-const { createCloudinaryStorage, deleteCloudinaryFile, deleteCloudinaryAsset } = require('../cloudinaryConfig');
+const { deleteCloudinaryAsset } = require('../cloudinaryConfig');
+const { S3Client, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const QuickLink = require('../models/QuickLink');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
@@ -22,7 +23,7 @@ const videoStorage = multer.diskStorage({
     }
 });
 
-const imageStorage = createCloudinaryStorage('mbta/quick-links');
+const imageStorage = multer.memoryStorage();
 const mixedStorage = {
     _handleFile(req, file, callback) {
         const storage = file.fieldname === 'videoFile' ? videoStorage : imageStorage;
@@ -44,12 +45,55 @@ const quickLinkUpload = multer({
     { name: 'videoFile', maxCount: 1 }
 ]);
 
-const cleanupCloudinaryUpload = async (file) => {
-    if (!file) return;
+let publicR2Client = null;
+const getPublicR2Client = () => {
+    if (!publicR2Client) {
+        publicR2Client = new S3Client({
+            region: 'auto',
+            endpoint: process.env.R2_PUBLIC_ENDPOINT.trim(),
+            credentials: {
+                accessKeyId: process.env.R2_PUBLIC_ACCESS_KEY_ID.trim(),
+                secretAccessKey: process.env.R2_PUBLIC_SECRET_ACCESS_KEY.trim(),
+            },
+        });
+    }
+    return publicR2Client;
+};
+
+const uploadQuickLinkImageToPublicR2 = async (file) => {
+    if (!file || !file.buffer) return '';
+    const safeName = path.basename(file.originalname || 'image').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const key = `mbta/quick-links/${Date.now()}_${safeName}`;
+    const bucket = process.env.R2_PUBLIC_BUCKET_NAME.trim();
+    const baseUrl = process.env.R2_PUBLIC_BASE_URL.trim().replace(/\/+$/, '');
+    await getPublicR2Client().send(new PutObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        Body: file.buffer,
+        ContentType: file.mimetype || 'application/octet-stream',
+    }));
+    return `${baseUrl}/${key}`;
+};
+
+const deleteQuickLinkImageAsset = async (url) => {
+    if (!url || typeof url !== 'string') return;
+    const baseUrl = (process.env.R2_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+    if (baseUrl && url.startsWith(`${baseUrl}/`)) {
+        const key = url.slice(baseUrl.length + 1);
+        try {
+            await getPublicR2Client().send(new DeleteObjectCommand({
+                Bucket: process.env.R2_PUBLIC_BUCKET_NAME.trim(),
+                Key: key,
+            }));
+        } catch (error) {
+            console.error('Error removing quick-link R2 image:', error.message);
+        }
+        return;
+    }
     try {
-        await deleteCloudinaryFile(file);
+        await deleteCloudinaryAsset(url);
     } catch (error) {
-        console.error('Error removing quick-link image upload:', error.message);
+        console.error('Error removing quick-link Cloudinary image:', error.message);
     }
 };
 
@@ -90,9 +134,11 @@ router.post('/', quickLinkUpload, async (req, res) => {
     try {
         const { title, url, icon, category, isActive, order, fee, menuKey, videoSource } = req.body;
         let img = '';
+        let uploadedR2Url = '';
 
         if (req.files && req.files.image && req.files.image[0]) {
-            img = req.files.image[0].path;
+            uploadedR2Url = await uploadQuickLinkImageToPublicR2(req.files.image[0]);
+            img = uploadedR2Url;
         } else if (req.body.img) {
             img = req.body.img;
         }
@@ -126,7 +172,7 @@ router.post('/', quickLinkUpload, async (req, res) => {
         await newLink.save();
         res.status(201).json(newLink);
     } catch (error) {
-        await cleanupCloudinaryUpload(req.files?.image?.[0]);
+        if (uploadedR2Url) await deleteQuickLinkImageAsset(uploadedR2Url);
         console.error('Error saving quick link:', error);
         res.status(400).json({ message: error.message });
     }
@@ -134,11 +180,11 @@ router.post('/', quickLinkUpload, async (req, res) => {
 
 // PUT (update) an existing quick link
 router.put('/:id', quickLinkUpload, async (req, res) => {
+    let uploadedR2Url = '';
     try {
         const { title, url, icon, category, isActive, order, fee, menuKey, videoSource } = req.body;
         const link = await QuickLink.findById(req.params.id);
         if (!link) {
-            await cleanupCloudinaryUpload(req.files?.image?.[0]);
             return res.status(404).json({ message: 'Quick link not found' });
         }
         const oldImage = link.img;
@@ -153,7 +199,8 @@ router.put('/:id', quickLinkUpload, async (req, res) => {
         if (videoSource !== undefined) link.videoSource = videoSource;
 
         if (req.files && req.files.image && req.files.image[0]) {
-            link.img = req.files.image[0].path;
+            uploadedR2Url = await uploadQuickLinkImageToPublicR2(req.files.image[0]);
+            link.img = uploadedR2Url;
         } else if (req.body.img !== undefined) {
             link.img = req.body.img;
         }
@@ -182,15 +229,11 @@ router.put('/:id', quickLinkUpload, async (req, res) => {
 
         await link.save();
         if (req.files?.image?.[0] && oldImage !== link.img) {
-            try {
-                await deleteCloudinaryAsset(oldImage);
-            } catch (error) {
-                console.error('Error removing replaced quick-link image:', error.message);
-            }
+            await deleteQuickLinkImageAsset(oldImage);
         }
         res.json(link);
     } catch (error) {
-        await cleanupCloudinaryUpload(req.files?.image?.[0]);
+        if (uploadedR2Url) await deleteQuickLinkImageAsset(uploadedR2Url);
         console.error('Error updating quick link:', error);
         res.status(400).json({ message: error.message });
     }
@@ -306,11 +349,7 @@ router.delete('/:id', async (req, res) => {
         }
         await QuickLink.findByIdAndDelete(req.params.id);
         if (link?.img) {
-            try {
-                await deleteCloudinaryAsset(link.img);
-            } catch (error) {
-                console.error('Error removing deleted quick-link image:', error.message);
-            }
+            await deleteQuickLinkImageAsset(link.img);
         }
         res.json({ message: 'Quick link deleted successfully' });
     } catch (error) {

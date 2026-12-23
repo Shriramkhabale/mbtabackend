@@ -5,14 +5,16 @@ const fs = require('fs');
 const HolidayPackage = require('../models/HolidayPackage');
 const HolidayEnquiry = require('../models/HolidayEnquiry');
 const User = require('../models/User');
+const multer = require('multer');
+const { S3Client, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const { verifySessionToken } = require('../utils/sessionToken');
-const { createUpload, deleteCloudinaryFile } = require('../cloudinaryConfig');
 
 const uploadDir = path.join(__dirname, '..', 'uploads', 'holiday-packages');
 
 const allowedExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.jfif', '.gif', '.bmp', '.tiff', '.heic'];
 
-const upload = createUpload('mbta/holiday-packages', {
+const upload = multer({
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase();
@@ -24,12 +26,67 @@ const upload = createUpload('mbta/holiday-packages', {
   },
 });
 
-const cleanupCloudinaryUploads = async (files) => {
-  for (const file of files.filter(Boolean)) {
+let publicR2Client = null;
+const getPublicR2Client = () => {
+  if (!publicR2Client) {
+    publicR2Client = new S3Client({
+      region: 'auto',
+      endpoint: process.env.R2_PUBLIC_ENDPOINT.trim(),
+      credentials: {
+        accessKeyId: process.env.R2_PUBLIC_ACCESS_KEY_ID.trim(),
+        secretAccessKey: process.env.R2_PUBLIC_SECRET_ACCESS_KEY.trim(),
+      },
+    });
+  }
+  return publicR2Client;
+};
+
+const extractHolidayR2Key = (url) => {
+  if (!url || typeof url !== 'string') return '';
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return '';
+  }
+  if (parsed.hostname !== 'assets.mbtravels.in') return '';
+  const key = parsed.pathname.replace(/^\/+/, '');
+  if (!key.startsWith('mbta/holiday-packages/')) return '';
+  return key;
+};
+
+const uploadHolidayImageToPublicR2 = async (file) => {
+  const safeName = path.basename(file.originalname || 'package').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const key = `mbta/holiday-packages/${Date.now()}_${Math.round(Math.random() * 1e6)}_${safeName}`;
+  const bucket = process.env.R2_PUBLIC_BUCKET_NAME.trim();
+  const baseUrl = process.env.R2_PUBLIC_BASE_URL.trim().replace(/\/+$/, '');
+  await getPublicR2Client().send(new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    Body: file.buffer,
+    ContentType: file.mimetype || 'application/octet-stream',
+  }));
+  return `${baseUrl}/${key}`;
+};
+
+const deleteHolidayR2Urls = async (urls, { checkReferences = true } = {}) => {
+  const uniqueUrls = Array.from(new Set((urls || []).filter((u) => typeof u === 'string' && u.trim())));
+  for (const url of uniqueUrls) {
+    const key = extractHolidayR2Key(url);
+    if (!key) continue;
     try {
-      await deleteCloudinaryFile(file);
+      if (checkReferences) {
+        const stillReferenced = await HolidayPackage.exists({
+          $or: [{ coverImage: url }, { galleryImages: url }],
+        });
+        if (stillReferenced) continue;
+      }
+      await getPublicR2Client().send(new DeleteObjectCommand({
+        Bucket: process.env.R2_PUBLIC_BUCKET_NAME.trim(),
+        Key: key,
+      }));
     } catch (error) {
-      console.error('Error removing uploaded holiday package image:', error.message);
+      console.error('Error removing holiday package R2 object:', error.message);
     }
   }
 };
@@ -211,6 +268,7 @@ router.post('/admin/packages', (req, res) => {
     if (err) {
       return res.status(400).json({ success: false, message: err.message || 'Image upload failed.' });
     }
+    const newlyUploadedUrls = [];
     try {
       const {
         title,
@@ -229,15 +287,24 @@ router.post('/admin/packages', (req, res) => {
       } = req.body;
 
       if (!title || !category || !destination || !duration) {
-        await cleanupCloudinaryUploads([
-          req.files?.coverImage?.[0],
-          ...(req.files?.galleryImages || [])
-        ]);
         return res.status(400).json({ success: false, message: 'Title, category, destination, and duration are required.' });
       }
 
       const coverFile = req.files?.coverImage?.[0];
       const galleryFiles = req.files?.galleryImages || [];
+
+      let coverImageUrl = '';
+      if (coverFile) {
+        coverImageUrl = await uploadHolidayImageToPublicR2(coverFile);
+        newlyUploadedUrls.push(coverImageUrl);
+      }
+
+      const galleryUrls = [];
+      for (const gf of galleryFiles) {
+        const gUrl = await uploadHolidayImageToPublicR2(gf);
+        newlyUploadedUrls.push(gUrl);
+        galleryUrls.push(gUrl);
+      }
 
       const pkg = await HolidayPackage.create({
         title: String(title).trim(),
@@ -252,17 +319,14 @@ router.post('/admin/packages', (req, res) => {
         price: Number(price || 0),
         priceOnRequest: priceOnRequest === 'true' || priceOnRequest === true,
         availability: availability ? String(availability).trim() : 'Available',
-        coverImage: coverFile ? coverFile.path : '',
-        galleryImages: galleryFiles.map((f) => f.path),
+        coverImage: coverImageUrl,
+        galleryImages: galleryUrls,
         isActive: isActive !== 'false' && isActive !== false,
       });
 
       return res.status(201).json({ success: true, message: 'Holiday package created.', data: pkg });
     } catch (error) {
-      await cleanupCloudinaryUploads([
-        req.files?.coverImage?.[0],
-        ...(req.files?.galleryImages || [])
-      ]);
+      await deleteHolidayR2Urls(newlyUploadedUrls, { checkReferences: false });
       console.error('Create holiday package error:', error);
       return res.status(500).json({ success: false, message: 'Failed to create package.' });
     }
@@ -275,15 +339,14 @@ router.put('/admin/packages/:id', (req, res) => {
     if (err) {
       return res.status(400).json({ success: false, message: err.message || 'Image upload failed.' });
     }
+    const newlyUploadedUrls = [];
     try {
       const pkg = await HolidayPackage.findById(req.params.id);
       if (!pkg) {
-        await cleanupCloudinaryUploads([
-          req.files?.coverImage?.[0],
-          ...(req.files?.galleryImages || [])
-        ]);
         return res.status(404).json({ success: false, message: 'Package not found.' });
       }
+
+      const previousUrls = [pkg.coverImage, ...(pkg.galleryImages || [])].filter(Boolean);
 
       const {
         title,
@@ -319,25 +382,37 @@ router.put('/admin/packages/:id', (req, res) => {
 
       const coverFile = req.files?.coverImage?.[0];
       if (coverFile) {
-        pkg.coverImage = coverFile.path;
+        const newCoverUrl = await uploadHolidayImageToPublicR2(coverFile);
+        newlyUploadedUrls.push(newCoverUrl);
+        pkg.coverImage = newCoverUrl;
       } else if (existingCoverImage !== undefined) {
         pkg.coverImage = existingCoverImage;
       }
 
       const keptGallery = existingGalleryImages !== undefined ? parseJsonArray(existingGalleryImages) : pkg.galleryImages;
       const newGalleryFiles = req.files?.galleryImages || [];
+      const newGalleryUrls = [];
+      for (const gf of newGalleryFiles) {
+        const gUrl = await uploadHolidayImageToPublicR2(gf);
+        newlyUploadedUrls.push(gUrl);
+        newGalleryUrls.push(gUrl);
+      }
       pkg.galleryImages = [
         ...keptGallery,
-        ...newGalleryFiles.map((f) => f.path),
+        ...newGalleryUrls,
       ];
 
       await pkg.save();
+
+      const currentUrlSet = new Set([pkg.coverImage, ...(pkg.galleryImages || [])].filter(Boolean));
+      const removedUrls = previousUrls.filter((u) => !currentUrlSet.has(u));
+      if (removedUrls.length > 0) {
+        await deleteHolidayR2Urls(removedUrls, { checkReferences: true });
+      }
+
       return res.json({ success: true, message: 'Holiday package updated.', data: pkg });
     } catch (error) {
-      await cleanupCloudinaryUploads([
-        req.files?.coverImage?.[0],
-        ...(req.files?.galleryImages || [])
-      ]);
+      await deleteHolidayR2Urls(newlyUploadedUrls, { checkReferences: false });
       console.error('Update holiday package error:', error);
       return res.status(500).json({ success: false, message: 'Failed to update package.' });
     }
@@ -362,6 +437,7 @@ router.delete('/admin/packages/:id', async (req, res) => {
   try {
     const pkg = await HolidayPackage.findByIdAndDelete(req.params.id);
     if (!pkg) return res.status(404).json({ success: false, message: 'Package not found.' });
+    await deleteHolidayR2Urls([pkg.coverImage, ...(pkg.galleryImages || [])], { checkReferences: true });
     return res.json({ success: true, message: 'Package removed.' });
   } catch {
     return res.status(500).json({ success: false, message: 'Failed to remove package.' });

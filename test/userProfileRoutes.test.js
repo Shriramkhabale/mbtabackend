@@ -1,0 +1,111 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const express = require('express');
+const { S3Client } = require('@aws-sdk/client-s3');
+const User = require('../models/User');
+const { createSessionToken } = require('../utils/sessionToken');
+const userRoutes = require('../routes/userRoutes');
+
+const validPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+
+function buildApp() {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/users', userRoutes);
+  return app;
+}
+
+test('PUT /api/users/profile security & validation', async (t) => {
+  process.env.R2_PUBLIC_ENDPOINT = 'https://example.r2.cloudflarestorage.com';
+  process.env.R2_PUBLIC_ACCESS_KEY_ID = 'test-key';
+  process.env.R2_PUBLIC_SECRET_ACCESS_KEY = 'test-secret';
+  process.env.R2_PUBLIC_BUCKET_NAME = 'mbta-public-assets';
+  process.env.R2_PUBLIC_BASE_URL = 'https://assets.mbtravels.in';
+
+  const origFindOne = User.findOne;
+  const origS3Send = S3Client.prototype.send;
+
+  const s3Calls = [];
+  S3Client.prototype.send = async (cmd) => {
+    s3Calls.push({ name: cmd.constructor.name, input: cmd.input });
+    return {};
+  };
+
+  let mockUser = null;
+  User.findOne = async (query) => {
+    if (mockUser && query.userId === mockUser.userId) return mockUser;
+    return null;
+  };
+
+  const app = buildApp();
+  let server;
+  await new Promise((resolve) => { server = app.listen(0, '127.0.0.1', resolve); });
+  const base = `http://127.0.0.1:${server.address().port}/api/users/profile`;
+  const token = createSessionToken({ userId: 'MBTAR001', role: 'retailer' });
+
+  t.after(() => {
+    User.findOne = origFindOne;
+    S3Client.prototype.send = origS3Send;
+    server.close();
+  });
+
+  // 1. Missing auth -> 401
+  const r1 = await fetch(base, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(r1.status, 401);
+
+  // 2. Invalid token -> 401
+  const r2 = await fetch(base, { method: 'PUT', headers: { Authorization: 'Bearer invalid.token.here' } });
+  assert.equal(r2.status, 401);
+
+  // 3. Valid update + body cannot override userId + protected fields ignored
+  mockUser = {
+    userId: 'MBTAR001',
+    panNumber: 'ABCDE1234F',
+    walletBalance: 500,
+    shopLogo: 'https://res.cloudinary.com/demo/image/upload/old.png',
+    async save() { return this; },
+  };
+  const fd3 = new FormData();
+  fd3.append('userId', 'OTHER_USER');
+  fd3.append('panNumber', 'ZZZZZ9999Z');
+  fd3.append('walletBalance', '999999');
+  fd3.append('shopDisplayName', 'My New Shop');
+  fd3.append('pincode', '416416');
+  const r3 = await fetch(base, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: fd3 });
+  assert.equal(r3.status, 200);
+  assert.equal(mockUser.shopDisplayName, 'My New Shop');
+  assert.equal(mockUser.pincode, '416416');
+  assert.equal(mockUser.panNumber, 'ABCDE1234F');
+  assert.equal(mockUser.walletBalance, 500);
+
+  // 4. Invalid pincode -> 400
+  const fd4 = new FormData();
+  fd4.append('pincode', '123');
+  const r4 = await fetch(base, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: fd4 });
+  assert.equal(r4.status, 400);
+
+  // 5. Invalid image content / MIME mismatch -> 400 (no R2 upload)
+  const beforeS3 = s3Calls.length;
+  const fd5 = new FormData();
+  fd5.append('shopLogo', new Blob([Buffer.from('not-an-image')], { type: 'image/png' }), 'fake.png');
+  const r5 = await fetch(base, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: fd5 });
+  assert.equal(r5.status, 400);
+  assert.equal(s3Calls.length, beforeS3);
+
+  // 6. Valid PNG upload + legacy Cloudinary logo is never deleted
+  const fd6 = new FormData();
+  fd6.append('shopLogo', new Blob([validPng], { type: 'image/png' }), 'logo.png');
+  const r6 = await fetch(base, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: fd6 });
+  assert.equal(r6.status, 200);
+  assert.equal(s3Calls.filter((c) => c.name === 'PutObjectCommand').length, 1);
+  assert.equal(s3Calls.filter((c) => c.name === 'DeleteObjectCommand').length, 0);
+
+  // 7. Failed DB save cleans up newly uploaded R2 object
+  mockUser.save = async () => { throw new Error('DB failure'); };
+  const fd7 = new FormData();
+  fd7.append('shopLogo', new Blob([validPng], { type: 'image/png' }), 'fail.png');
+  const r7 = await fetch(base, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: fd7 });
+  assert.equal(r7.status, 500);
+  assert.equal(s3Calls.filter((c) => c.name === 'DeleteObjectCommand').length, 1);
+});
+
