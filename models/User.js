@@ -116,9 +116,37 @@ const userSchema = new mongoose.Schema({
         type: String,
         required: false
     },
+    shopDisplayName: {
+        type: String,
+        default: ''
+    },
+    shopLogo: {
+        type: String,
+        default: ''
+    },
+    businessCategory: {
+        type: String,
+        default: ''
+    },
     businessAddress: {
         type: String,
         required: false
+    },
+    shopAddress: {
+        type: String,
+        default: ''
+    },
+    city: {
+        type: String,
+        default: ''
+    },
+    state: {
+        type: String,
+        default: ''
+    },
+    pincode: {
+        type: String,
+        default: ''
     },
     email: {
         type: String,
