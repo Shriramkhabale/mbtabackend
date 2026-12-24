@@ -15,7 +15,7 @@ const verifyRetailer = async (req, res, next) => {
       userId: session.userId,
       role: 'retailer',
       status: 'Approved'
-    }).select('userId role');
+    }).select('userId role permissions');
 
     if (!retailer) {
       return res.status(403).json({ success: false, message: 'An approved retailer account is required.' });

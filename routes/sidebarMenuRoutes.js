@@ -9,6 +9,13 @@ router.get('/', async (req, res) => {
             const count = await SidebarMenu.countDocuments();
             await SidebarMenu.create({ label: 'Tools', url: '/tools', isActive: true, dynamicActive: true, order: count });
         }
+        const hasJobUpdates = await SidebarMenu.findOne({
+            $or: [{ url: '/job-updates' }, { label: { $regex: /^job updates$/i } }]
+        });
+        if (!hasJobUpdates) {
+            const count = await SidebarMenu.countDocuments();
+            await SidebarMenu.create({ label: 'Job Updates', url: '/job-updates', isActive: true, dynamicActive: true, order: count });
+        }
         const items = await SidebarMenu.find().sort({ order: 1 });
         res.json(items);
     }

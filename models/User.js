@@ -54,6 +54,10 @@ const DEFAULT_ALL_USER_PERMISSIONS = [
     'quickLinks.open',
     'quickLinks.search',
 
+    // SarkariMap Job Updates
+    'jobUpdatesModule',
+    'jobUpdates.view',
+
     // Wallet
     'walletModule',
     'wallet.balance',
