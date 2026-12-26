@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const Staff = require('../models/Staff');
 const { Counter, getNextEmployeeUid, getNextEmployeeUidWithSeq, rollbackEmployeeUid } = require('../models/Counter');
+const { createSessionToken } = require('../utils/sessionToken');
 
 // GET next available Employee UID
 router.get('/next-uid', async (req, res) => {
@@ -66,6 +67,7 @@ router.post('/login', async (req, res) => {
         res.json({
             success: true,
             message: 'Staff login successful',
+            token: createSessionToken({ userId: staff.username, role: 'staff' }),
             staff: {
                 id: staff._id,
                 name: staff.name,
