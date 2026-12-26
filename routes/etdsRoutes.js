@@ -417,7 +417,7 @@ router.post('/start', (req, res, next) => retailerCors(req, res, next), jsonPars
   if (email.length > 75 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ success: false, message: 'Please provide a valid email address (maximum 75 characters).' });
   }
-
+ 
   const [year, month, day] = dobParts.slice(1);
   const providerDob = `${day}/${month}/${year}`;
   let serviceTab;

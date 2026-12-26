@@ -20,7 +20,8 @@ const io = initializeSocket(httpServer);
 app.set('io', io);
 
 // Connect to Database
-connectDB();
+const startJobsScheduler = require('./services/jobsScheduler');
+connectDB().then(() => startJobsScheduler(io));
 
 // Routes
 const userRoutes = require('./routes/userRoutes');
@@ -52,6 +53,7 @@ const supportTicketRoutes = require('./routes/supportTicketRoutes');
 const a1topupRoutes = require('./routes/a1topupRoutes');
 const rechargeMenuRoutes = require('./routes/rechargeMenuRoutes');
 const jobUpdatesRoutes = require('./routes/jobUpdatesRoutes');
+const mbMitraJobsRoutes = require('./routes/mbMitraJobsRoutes');
 
 // ETDS callback is public and intentionally registered before global CORS/body parsing.
 app.use('/api/etds', etdsRoutes);
@@ -113,6 +115,7 @@ app.use('/api/a1topup', a1topupRoutes);
 // Recharge Menu Routes (Admin)
 app.use('/api/recharge-menu', rechargeMenuRoutes);
 app.use('/api/job-updates', jobUpdatesRoutes);
+app.use('/api/mb-mitra-jobs', mbMitraJobsRoutes);
 
 // Direct PaySprint Live Webhook Callback Endpoint
 const { handlePaySprintCallback } = require('./routes/directPaymentRoutes');
