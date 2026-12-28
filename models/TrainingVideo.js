@@ -9,6 +9,7 @@ const trainingVideoSchema = new mongoose.Schema(
     thumbnail: { type: String, default: '' },
     duration: { type: String, default: '' },
     isFree: { type: Boolean, default: true },
+    price: { type: Number, default: 0, min: 0 },
     status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' }
   },
   { timestamps: true }

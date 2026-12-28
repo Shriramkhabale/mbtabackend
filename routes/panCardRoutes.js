@@ -13,6 +13,39 @@ const { cloudinary } = require('../cloudinaryConfig');
 const { uploadFileToR2, getObjectFromR2 } = require('../utils/r2Storage');
 const { notifyAdmin, notifyRetailer } = require('../socket/notificationService');
 const { getPythonExecutable } = require('../utils/toolHelpers');
+const { verifySessionToken } = require('../utils/sessionToken');
+
+const authorizePanApplication = async (req, res, next) => {
+  try {
+    const authorization = req.get('authorization') || '';
+    const match = /^Bearer\s+(.+)$/i.exec(authorization);
+    const session = match && verifySessionToken(match[1], ['retailer', 'admin', 'staff']);
+    if (!session) {
+      return res.status(401).json({ success: false, message: 'Please log in again to access this document.' });
+    }
+
+    const application = await PanCardApplication.findById(req.params.id);
+    if (!application) {
+      return res.status(404).json({ success: false, message: 'PAN application not found.' });
+    }
+
+    if (session.role === 'retailer') {
+      const retailer = await User.findOne({
+        userId: session.userId,
+        role: 'retailer',
+        status: 'Approved'
+      });
+      if (!retailer || String(application.userId).toLowerCase() !== session.userId.toLowerCase()) {
+        return res.status(403).json({ success: false, message: 'You can only access your own PAN application documents.' });
+      }
+    }
+
+    req.panApplication = application;
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
 
 // Configure isolated temp storage for Photo & PDF Reducer
 const REDUCER_TEMP_DIR = path.join(__dirname, '..', 'uploads', 'temp', 'reducer');
@@ -943,14 +976,9 @@ router.put('/update-application/:id', async (req, res) => {
 });
 
 // GET the latest PAN application, including Cloudinary document URLs.
-router.get('/application/:id', async (req, res) => {
+router.get('/application/:id', authorizePanApplication, async (req, res) => {
   try {
-    const application = await PanCardApplication.findById(req.params.id);
-    if (!application) {
-      return res.status(404).json({ success: false, message: 'PAN application not found.' });
-    }
-
-    const applicationWithHostedDocuments = await migrateLegacyPanDocuments(application);
+    const applicationWithHostedDocuments = await migrateLegacyPanDocuments(req.panApplication);
     res.json({ success: true, application: applicationWithHostedDocuments });
   } catch (error) {
     console.error('Error fetching PAN application:', error);
@@ -959,13 +987,9 @@ router.get('/application/:id', async (req, res) => {
 });
 
 // Serve a PAN document inline with a browser-compatible content type.
-router.get('/application/:id/document/:documentKey', async (req, res) => {
+router.get('/application/:id/document/:documentKey', authorizePanApplication, async (req, res) => {
   try {
-    const application = await PanCardApplication.findById(req.params.id);
-    if (!application) {
-      return res.status(404).json({ success: false, message: 'PAN application not found.' });
-    }
-
+    const application = req.panApplication;
     const details = application.details && typeof application.details === 'object'
       ? application.details
       : {};

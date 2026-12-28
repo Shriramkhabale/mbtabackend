@@ -18,13 +18,24 @@ const marketplaceSellRequestSchema = new mongoose.Schema(
     remarks: { type: String, default: '', trim: true },
     status: {
       type: String,
-      enum: ['Pending Review', 'Approved', 'Rejected', 'Changes Requested', 'Published', 'Unpublished'],
+      enum: [
+        'Pending Review',
+        'Under Review',
+        'Approved',
+        'Rejected',
+        'Changes Requested',
+        'Additional Information Required',
+        'Published',
+        'Unpublished'
+      ],
       default: 'Pending Review',
     },
     adminRemarks: { type: String, default: '', trim: true },
     finalListingPrice: { type: Number, default: 0 },
     commissionType: { type: String, enum: ['percentage', 'fixed'], default: 'percentage' },
-    commissionValue: { type: Number, default: 0 },
+    commissionValue: { type: Number, default: 0, min: 0 },
+    adminCommissionAmount: { type: Number, default: 0, min: 0 },
+    retailerPayout: { type: Number, default: 0, min: 0 },
     publishedProductId: { type: mongoose.Schema.Types.ObjectId, ref: 'MarketplaceProduct', default: null },
   },
   { timestamps: true }

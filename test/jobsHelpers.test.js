@@ -10,7 +10,7 @@ const {
     stripMarkup
 } = require('../utils/jobsHelpers');
 const { createSessionToken, verifySessionToken } = require('../utils/sessionToken');
-const { cleanJobInput } = require('../services/jobsService');
+const { cleanJobInput, getFeedPublicationFields } = require('../services/jobsService');
 const { parseFreeJobAlertDetails } = require('../utils/freeJobAlertDetails');
 
 test('validates date-only values and uses India local date', () => {
@@ -155,4 +155,27 @@ test('validates manual job fields and only accepts supported category values', (
     assert.equal(job.sourcePublishedAt.toISOString(), '2026-12-25T00:00:00.000Z');
     assert.throws(() => cleanJobInput({ title: 'Bad date', lastDate: '2026-02-30' }), /valid YYYY-MM-DD/);
     assert.throws(() => cleanJobInput({ title: 'Bad category', category: 'Unknown' }), /valid Jobs category/);
+});
+
+test('automatically publishes only authorized FreeJobAlert feed entries', () => {
+    const publishedAt = new Date('2026-12-28T12:00:00.000Z');
+    const publicationFields = getFeedPublicationFields({
+        feedUrl: 'https://www.freejobalert.com/feed/',
+        permissionConfirmed: true
+    }, publishedAt);
+
+    assert.equal(publicationFields.status, 'published');
+    assert.equal(publicationFields.verificationStatus, 'source_published');
+    assert.equal(publicationFields.publishedBy, 'system:freejobalert');
+    assert.equal(publicationFields.publishedAt, publishedAt);
+    assert.equal(publicationFields.verifiedBy, '');
+    assert.match(publicationFields.verificationRemarks, /confirm details through the official notification/);
+    assert.equal(getFeedPublicationFields({
+        feedUrl: 'https://www.freejobalert.com/feed/',
+        permissionConfirmed: false
+    }), null);
+    assert.equal(getFeedPublicationFields({
+        feedUrl: 'https://jobs.example.com/feed/',
+        permissionConfirmed: true
+    }), null);
 });

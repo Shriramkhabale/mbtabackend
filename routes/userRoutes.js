@@ -873,6 +873,143 @@ router.post('/profile/send-otp', async (req, res) => {
     }
 });
 
+// Profile Access Password: Check if retailer has set an independent profile password
+router.get('/profile/password-status/:userId', async (req, res) => {
+    try {
+        const userId = String(req.params.userId || '').trim();
+        if (!userId) return res.status(400).json({ success: false, hasProfilePassword: false });
+        const user = await User.findOne({ userId }).select('profilePassword').lean();
+        return res.json({ success: true, hasProfilePassword: Boolean(user && user.profilePassword) });
+    } catch (error) {
+        return res.status(500).json({ success: false, hasProfilePassword: false });
+    }
+});
+
+// Profile Access Password: Verify independent profile password and return profile
+router.post('/profile/verify-password', async (req, res) => {
+    try {
+        const userId = (req.body?.userId || req.headers['x-user-id'] || '').trim();
+        const password = String(req.body?.password || '');
+        if (!userId || !password) {
+            return res.status(400).json({ success: false, message: 'User ID and password are required.' });
+        }
+
+        const user = await User.findOne({ userId }).lean();
+        if (!user) return res.status(404).json({ success: false, message: 'Retailer not found.' });
+
+        if (!user.profilePassword) {
+            return res.status(400).json({ success: false, message: 'Profile password not set yet. Please click Set Password.' });
+        }
+
+        if (user.profilePassword !== password) {
+            return res.status(401).json({ success: false, message: 'Incorrect profile password. Please try again.' });
+        }
+
+        const maskTail = (val) => {
+            const s = String(val || '').trim();
+            if (!s) return 'Not Available';
+            return s.length > 4 ? `${'*'.repeat(s.length - 4)}${s.slice(-4)}` : '****';
+        };
+
+        return res.json({
+            success: true,
+            profile: {
+                retailerDetails: {
+                    retailerId: user.userId,
+                    fullName: user.name || 'Not Available',
+                    agencyName: user.shopDisplayName || user.shopName || user.name || 'Not Available',
+                    registeredMobile: user.mobile || 'Not Available',
+                    registeredEmail: user.email || 'Not Available',
+                    registeredAddress: user.businessAddress || 'Not Available',
+                    agentCategory: user.userType || 'Retailer',
+                    registrationDate: user.createdAt || null,
+                },
+                shopProfile: {
+                    shopDisplayName: user.shopDisplayName || user.shopName || '',
+                    businessCategory: user.businessCategory || user.userType || '',
+                    shopAddress: user.shopAddress || user.businessAddress || '',
+                    city: user.city || '',
+                    state: user.state || '',
+                    pincode: user.pincode || '',
+                    shopLogo: user.shopLogo || '',
+                },
+                businessGst: {
+                    companyName: user.shopDisplayName || user.shopName || user.name || 'Not Available',
+                    panNumber: maskTail(user.panNumber),
+                    shopAddress: user.shopAddress || user.businessAddress || 'Not Available',
+                },
+                kycVerification: {
+                    accountStatus: user.status || 'Pending',
+                    paySprintOnboarded: user.paySprintOnboarded ? 'Verified / Onboarded' : 'Pending',
+                },
+                bankDetails: {
+                    accountHolderName: user.accountHolderName || user.name || 'Not Available',
+                    bankName: user.bankName || 'Not Available',
+                    accountNumber: maskTail(user.accountNumber),
+                    ifsc: user.ifscCode || 'Not Available',
+                },
+                profileOptions: {
+                    walletBalance: Number(user.walletBalance || 0),
+                    permissions: user.permissions || {},
+                },
+            },
+        });
+    } catch (error) {
+        console.error('Error verifying profile password:', error);
+        return res.status(500).json({ success: false, message: 'Server error while verifying password.' });
+    }
+});
+
+// Profile Access Password: Set or reset independent profile password (requires OTP)
+router.post('/profile/reset-password', async (req, res) => {
+    try {
+        const userId = (req.body?.userId || req.headers['x-user-id'] || '').trim();
+        const otp = String(req.body?.otp || '').trim();
+        const newPassword = String(req.body?.newPassword || '').trim();
+        if (!userId || !otp || !newPassword) {
+            return res.status(400).json({ success: false, message: 'User ID, OTP, and new password are required.' });
+        }
+
+        const key = `profile:${userId}`;
+        const savedOtp = otpStore.get(key);
+        const expiresAt = otpExpiresAt.get(key) || 0;
+
+        if (!savedOtp || Date.now() > expiresAt) {
+            otpStore.delete(key);
+            otpExpiresAt.delete(key);
+            return res.status(400).json({ success: false, message: 'OTP expired or not requested. Please request a new OTP.' });
+        }
+
+        const attempts = (profileOtpAttempts.get(key) || 0) + 1;
+        if (attempts > 5) {
+            otpStore.delete(key);
+            otpExpiresAt.delete(key);
+            return res.status(429).json({ success: false, message: 'Maximum OTP attempts exceeded. Please request a new OTP.' });
+        }
+        profileOtpAttempts.set(key, attempts);
+
+        if (savedOtp !== otp) {
+            return res.status(400).json({ success: false, message: 'Invalid OTP. Please try again.' });
+        }
+
+        otpStore.delete(key);
+        otpExpiresAt.delete(key);
+        profileOtpAttempts.delete(key);
+
+        const user = await User.findOneAndUpdate(
+            { userId },
+            { $set: { profilePassword: newPassword } },
+            { new: true }
+        );
+        if (!user) return res.status(404).json({ success: false, message: 'Retailer not found.' });
+
+        return res.json({ success: true, message: 'Profile password saved successfully.' });
+    } catch (error) {
+        console.error('Error resetting profile password:', error);
+        return res.status(500).json({ success: false, message: 'Server error while saving profile password.' });
+    }
+});
+
 // Profile Access OTP: Verify OTP and return view-only profile
 router.post('/profile/verify-otp', async (req, res) => {
     try {

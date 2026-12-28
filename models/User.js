@@ -161,6 +161,10 @@ const userSchema = new mongoose.Schema({
         type: String,
         required: false
     },
+    profilePassword: {
+        type: String,
+        default: ''
+    },
     mobile: {
         type: String,
         required: false // Not all old accounts have it yet

@@ -28,6 +28,31 @@ const resolveRetailer = async (req, res, next) => {
   }
 };
 
+const requireAuthenticatedRetailer = async (req, res, next) => {
+  try {
+    const authorization = req.get('authorization') || '';
+    const match = /^Bearer\s+(.+)$/i.exec(authorization);
+    const session = match && verifySessionToken(match[1]);
+    if (!session) {
+      return res.status(401).json({ success: false, message: 'Please log in again to continue.' });
+    }
+
+    const retailer = await User.findOne({
+      userId: session.userId,
+      role: 'retailer',
+      status: 'Approved'
+    });
+    if (!retailer) {
+      return res.status(403).json({ success: false, message: 'An approved retailer account is required.' });
+    }
+
+    req.retailer = retailer;
+    next();
+  } catch (err) {
+    next(err);
+  }
+};
+
 // ==================== RETAILER: VIDEOS & SESSIONS ====================
 
 router.get('/videos', resolveRetailer, async (_req, res) => {
@@ -39,10 +64,10 @@ router.get('/videos', resolveRetailer, async (_req, res) => {
   }
 });
 
-router.post('/videos/:id/unlock', resolveRetailer, async (req, res) => {
+router.post('/videos/:id/unlock', requireAuthenticatedRetailer, async (req, res) => {
   try {
     const video = await TrainingVideo.findById(req.params.id);
-    if (!video) return res.status(404).json({ message: 'Video not found.' });
+    if (!video || video.status !== 'Active') return res.status(404).json({ message: 'Video not found.' });
 
     const fee = Number(video.price || 0);
     if (video.isFree || fee <= 0) {
@@ -58,15 +83,22 @@ router.post('/videos/:id/unlock', resolveRetailer, async (req, res) => {
       return res.status(400).json({ message: `Insufficient wallet balance. Required: ₹${fee}` });
     }
 
-    await WalletTransaction.create({
-      userId: req.retailer.userId,
-      type: 'DEBIT',
-      amount: fee,
-      balanceBefore: updatedUser.walletBalance + fee,
-      balanceAfter: updatedUser.walletBalance,
-      description: `Paid Training Video: ${video.title}`,
-      status: 'SUCCESS',
-    });
+    const paymentReference = `TRN-VIDEO-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    try {
+      await WalletTransaction.create({
+        userId: req.retailer.userId,
+        transactionType: 'Debit',
+        amount: fee,
+        balanceBefore: updatedUser.walletBalance + fee,
+        balanceAfter: updatedUser.walletBalance,
+        description: `Paid Training Video: ${video.title}`,
+        referenceNumber: paymentReference,
+        status: 'Success',
+      });
+    } catch (transactionError) {
+      await User.findByIdAndUpdate(req.retailer._id, { $inc: { walletBalance: fee } });
+      throw transactionError;
+    }
 
     res.json({ success: true, video, walletBalance: updatedUser.walletBalance });
   } catch (err) {
