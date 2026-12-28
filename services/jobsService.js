@@ -28,6 +28,9 @@ const JOB_FIELDS = [
     'officialNotificationUrl', 'applicationUrl', 'sourceName', 'sourceUrl', 'sourcePublishedAt'
 ];
 const FREE_JOB_ALERT_DETAILS_VERSION = 2;
+const FREE_JOB_ALERT_PUBLISHER = 'system:freejobalert';
+const FREE_JOB_ALERT_PUBLICATION_REASON =
+    'Automatically published from an authorized FreeJobAlert feed; confirm details through the official notification.';
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -228,6 +231,51 @@ const isFreeJobAlertHost = (hostname) => {
     return host === 'freejobalert.com' || host.endsWith('.freejobalert.com');
 };
 
+const getFeedPublicationFields = (source, publishedAt = new Date()) => {
+    if (!source || !source.permissionConfirmed || !source.feedUrl ||
+        !isFreeJobAlertHost(new URL(source.feedUrl).hostname)) {
+        return null;
+    }
+    return {
+        status: 'published',
+        verificationStatus: 'source_published',
+        verificationRemarks: FREE_JOB_ALERT_PUBLICATION_REASON,
+        publishedBy: FREE_JOB_ALERT_PUBLISHER,
+        publishedAt,
+        verifiedBy: '',
+        verifiedAt: null,
+        updatedBy: FREE_JOB_ALERT_PUBLISHER
+    };
+};
+
+const publishPendingFreeJobAlertJobs = async (source, sourceUrls) => {
+    const publicationFields = getFeedPublicationFields(source);
+    if (!publicationFields || !sourceUrls.length) return;
+
+    const pendingJobs = await Job.find({
+        sourceId: source._id,
+        dataCollectionMethod: 'rss',
+        status: 'pending_verification',
+        sourceUrl: { $in: [...new Set(sourceUrls)] }
+    }).select('_id').lean();
+
+    for (const pendingJob of pendingJobs) {
+        const publishedJob = await Job.findOneAndUpdate(
+            { _id: pendingJob._id, status: 'pending_verification' },
+            { $set: publicationFields },
+            { new: true }
+        );
+        if (!publishedJob) continue;
+        await createAudit(
+            publishedJob._id,
+            FREE_JOB_ALERT_PUBLISHER,
+            'auto_published',
+            FREE_JOB_ALERT_PUBLICATION_REASON,
+            { status: 'published', verificationStatus: 'source_published' }
+        );
+    }
+};
+
 const assertPublicHost = async (urlText) => {
     const url = new URL(validateExternalHttpsUrl(urlText));
     const dns = require('dns').promises;
@@ -331,13 +379,16 @@ const importFeedItem = async (source, item, feed) => {
             existing.status === 'pending_verification' &&
             (Number(existing.sourceDetailsVersion || 0) < FREE_JOB_ALERT_DETAILS_VERSION ||
                 ['not_checked', 'failed', 'pending'].includes(existing.sourceDetailsStatus));
-        if (!needsDetails) return { disposition: 'duplicate', detailsStatus: 'not_checked', detailsError: '' };
+        if (!needsDetails) {
+            return { disposition: 'duplicate', detailsStatus: 'not_checked', detailsError: '', sourceUrl };
+        }
 
         const details = await enrichExistingJob(existing, source, feed);
         return {
             disposition: 'duplicate',
             detailsStatus: details.status,
-            detailsError: details.error
+            detailsError: details.error,
+            sourceUrl
         };
     }
 
@@ -369,10 +420,12 @@ const importFeedItem = async (source, item, feed) => {
             updatedBy: `rss:${source._id}`
         });
     } catch (error) {
-        if (error.code === 11000) return { disposition: 'duplicate', detailsStatus: 'not_checked', detailsError: '' };
+        if (error.code === 11000) {
+            return { disposition: 'duplicate', detailsStatus: 'not_checked', detailsError: '', sourceUrl };
+        }
         throw error;
     }
-    return { disposition: 'queued', detailsStatus: details.status, detailsError: details.error };
+    return { disposition: 'queued', detailsStatus: details.status, detailsError: details.error, sourceUrl };
 };
 
 const pollJobSource = async (source) => {
@@ -415,6 +468,7 @@ const pollJobSource = async (source) => {
         }
         const items = normalizeFeedItems(parsedFeed).slice(0, 100);
         itemsSeen = items.length;
+        const importedSourceUrls = [];
         let nextItemIndex = 0;
         const workers = Array.from({ length: Math.min(4, items.length) }, async () => {
             while (nextItemIndex < items.length) {
@@ -422,6 +476,7 @@ const pollJobSource = async (source) => {
                 nextItemIndex += 1;
                 try {
                     const result = await importFeedItem(source, item, feed);
+                    importedSourceUrls.push(result.sourceUrl);
                     if (result.disposition === 'duplicate') duplicates += 1;
                     else itemsQueued += 1;
                     if (result.detailsStatus === 'fetched' || result.detailsStatus === 'partial') detailsFetched += 1;
@@ -472,6 +527,7 @@ const pollJobSource = async (source) => {
             });
             await Promise.all(backlogWorkers);
         }
+        await publishPendingFreeJobAlertJobs(source, importedSourceUrls);
         if (!items.length && !response.data.trim()) throw new Error('The feed returned an empty response.');
         await JobIngestionRunLog.updateOne({ _id: run._id }, {
             $set: {
@@ -603,6 +659,7 @@ module.exports = {
     escapeRegex,
     validateWebUrl,
     cleanJobInput,
+    getFeedPublicationFields,
     createAudit,
     getSettings,
     notifyRetailers,

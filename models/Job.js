@@ -44,7 +44,7 @@ const jobSchema = new mongoose.Schema({
     sourceDetailsError: { type: String, default: '', maxlength: 500 },
     verificationStatus: {
         type: String,
-        enum: ['pending', 'verified', 'rejected'],
+        enum: ['pending', 'verified', 'source_published', 'rejected'],
         default: 'pending',
         index: true
     },

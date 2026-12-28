@@ -406,6 +406,54 @@ router.post('/admin/products', (req, res) => {
   });
 });
 
+router.put('/admin/products/:id', async (req, res) => {
+  try {
+    const allowedFields = [
+      'title', 'sku', 'categoryName', 'subcategoryName', 'description', 'specifications',
+      'purchasePrice', 'sellingPrice', 'discount', 'stock', 'minStockLevel', 'isFeatured', 'isActive'
+    ];
+    const numericFields = new Set(['purchasePrice', 'sellingPrice', 'discount', 'stock', 'minStockLevel']);
+    const booleanFields = new Set(['isFeatured', 'isActive']);
+    const updates = {};
+
+    for (const field of allowedFields) {
+      if (req.body[field] === undefined) continue;
+      if (numericFields.has(field)) {
+        const value = Number(req.body[field]);
+        if (!Number.isFinite(value) || value < 0) {
+          return res.status(400).json({ success: false, message: `${field} must be a non-negative number.` });
+        }
+        updates[field] = value;
+      } else if (booleanFields.has(field)) {
+        if (typeof req.body[field] === 'boolean') {
+          updates[field] = req.body[field];
+        } else if (req.body[field] === 'true' || req.body[field] === 'false') {
+          updates[field] = req.body[field] === 'true';
+        } else {
+          return res.status(400).json({ success: false, message: `${field} must be true or false.` });
+        }
+      } else if (typeof req.body[field] === 'string') {
+        updates[field] = req.body[field].trim();
+      } else {
+        return res.status(400).json({ success: false, message: `${field} must be text.` });
+      }
+    }
+
+    if (!Object.keys(updates).length) {
+      return res.status(400).json({ success: false, message: 'At least one product field is required.' });
+    }
+
+    const updated = await MarketplaceProduct.findByIdAndUpdate(req.params.id, updates, {
+      new: true,
+      runValidators: true
+    });
+    if (!updated) return res.status(404).json({ success: false, message: 'Product not found.' });
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message || 'Failed to update product.' });
+  }
+});
+
 router.delete('/admin/products/:id', async (req, res) => {
   await MarketplaceProduct.findByIdAndDelete(req.params.id);
   res.json({ success: true });
@@ -425,11 +473,36 @@ router.post('/admin/sell-requests/:id/review', async (req, res) => {
 
     sr.adminRemarks = adminRemarks || '';
     if (action === 'approve') {
-      const price = Number(finalListingPrice || sr.expectedPrice);
+      if (sr.publishedProductId) {
+        return res.status(409).json({ success: false, message: 'This sell request has already been published.' });
+      }
+      const priceInput = finalListingPrice === undefined || finalListingPrice === ''
+        ? sr.expectedPrice
+        : finalListingPrice;
+      const price = Number(priceInput);
       const qty = Number(stock !== undefined ? stock : sr.stock);
+      const cType = commissionType === undefined || commissionType === 'percentage'
+        ? 'percentage'
+        : commissionType;
+      const cVal = Number(commissionValue || 0);
+
+      if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(qty) || qty < 0 ||
+          !Number.isFinite(cVal) || cVal < 0 || !['percentage', 'fixed'].includes(cType)) {
+        return res.status(400).json({ success: false, message: 'Invalid price, stock, or commission value.' });
+      }
+      if (cType === 'percentage' && cVal > 100) {
+        return res.status(400).json({ success: false, message: 'Percentage commission cannot exceed 100%.' });
+      }
+
+      const adminCommissionAmount = cType === 'fixed'
+        ? Math.min(cVal, price)
+        : Number(((price * cVal) / 100).toFixed(2));
+      const retailerPayout = Number(Math.max(0, price - adminCommissionAmount).toFixed(2));
       sr.finalListingPrice = price;
-      sr.commissionType = commissionType || 'percentage';
-      sr.commissionValue = Number(commissionValue || 0);
+      sr.commissionType = cType;
+      sr.commissionValue = cVal;
+      sr.adminCommissionAmount = adminCommissionAmount;
+      sr.retailerPayout = retailerPayout;
       sr.status = 'Published';
 
       const prod = await MarketplaceProduct.create({
@@ -444,6 +517,10 @@ router.post('/admin/sell-requests/:id/review', async (req, res) => {
         specifications: sr.specifications,
         images: sr.images,
         sellingPrice: price,
+        commissionType: cType,
+        commissionValue: cVal,
+        adminCommissionAmount,
+        retailerPayout,
         stock: qty,
         isActive: true,
         approvalStatus: 'Approved',
@@ -453,6 +530,10 @@ router.post('/admin/sell-requests/:id/review', async (req, res) => {
       sr.status = 'Rejected';
     } else if (action === 'changes') {
       sr.status = 'Changes Requested';
+    } else if (action === 'info') {
+      sr.status = 'Additional Information Required';
+    } else {
+      return res.status(400).json({ success: false, message: 'Select a valid review action.' });
     }
     await sr.save();
     res.json({ success: true, data: sr });
