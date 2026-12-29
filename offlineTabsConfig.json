@@ -160,6 +160,28 @@
         "required": false,
         "hidden": false,
         "gridSpan": 2
+      },
+      {
+        "name": "name_8187",
+        "label": "name",
+        "type": "text",
+        "placeholder": "",
+        "icon": "📝",
+        "required": true,
+        "hidden": false,
+        "gridSpan": 1,
+        "options": []
+      },
+      {
+        "name": "email_3354",
+        "label": "email",
+        "type": "email",
+        "placeholder": "",
+        "icon": "📝",
+        "required": true,
+        "hidden": false,
+        "gridSpan": 1,
+        "options": []
       }
     ]
   },
