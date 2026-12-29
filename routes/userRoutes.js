@@ -2,7 +2,8 @@ const express = require('express');
 const router = express.Router();
 const User = require('../models/User');
 const { Counter, getNextRetailerUid, getNextRetailerUidWithSeq, rollbackRetailerUid } = require('../models/Counter');
-const { createSessionToken } = require('../utils/sessionToken');
+const { createSessionToken, verifySessionToken } = require('../utils/sessionToken');
+const { sendCustomerOtpSms } = require('../utils/customerSms');
 const crypto = require('crypto');
 
 const otpStore = new Map(); // In-memory store for OTPs
@@ -417,29 +418,29 @@ router.post('/send-otp', async (req, res) => {
         return res.status(400).json({ success: false, message: 'Enter valid 10-digit number' });
     }
 
-    // Generate 6-digit OTP
     const serverOtp = String(crypto.randomInt(100000, 1000000));
-    otpStore.set(mobile, serverOtp);
-    otpExpiresAt.set(mobile, Date.now() + 10 * 60 * 1000);
-
-    // Dove SMS credentials (from provided Java code)
-    const username = "Experts";
-    const authkey = "ba9dcdcdfcXX";
-    const senderId = "EXTSKL";
-    const accusage = "1";
-    const message = encodeURIComponent(`Your Verification Code for login is ${serverOtp}. - Expertskill Technology.`);
-    const url = `https://mobicomm.dove-sms.com//submitsms.jsp?user=${username}&key=${authkey}&mobile=+91${mobile}&message=${message}&accusage=${accusage}&senderid=${senderId}`;
-
     try {
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`SMS provider returned HTTP ${response.status}.`);
-        
+        const smsResult = await sendCustomerOtpSms(mobile, serverOtp);
+        if (!smsResult.success) {
+            console.error('[LOGIN OTP] SMS delivery failed:', smsResult.error);
+            return res.status(502).json({
+                success: false,
+                message: smsResult.code === 'NOT_CONFIGURED'
+                    ? 'OTP SMS is not configured. Contact support.'
+                    : 'Unable to send OTP by SMS. Please try again later.'
+            });
+        }
+
+        otpStore.set(mobile, serverOtp);
+        otpExpiresAt.set(mobile, Date.now() + 10 * 60 * 1000);
         res.status(200).json({
             success: true,
             message: 'OTP sent successfully via SMS'
         });
     } catch (error) {
         console.error("SMS API Error:", error);
+        otpStore.delete(mobile);
+        otpExpiresAt.delete(mobile);
         res.status(502).json({
             success: false,
             message: 'Unable to send OTP by SMS. Please try again later.'
@@ -834,33 +835,30 @@ router.post('/profile/send-otp', async (req, res) => {
             return res.status(429).json({ success: false, message: `Please wait ${waitSec}s before resending OTP.` });
         }
 
-        const otp = String(Math.floor(100000 + Math.random() * 900000));
-        otpStore.set(`profile:${userId}`, otp);
-        otpExpiresAt.set(`profile:${userId}`, now + 5 * 60 * 1000);
-        profileOtpAttempts.set(`profile:${userId}`, 0);
-        profileOtpCooldown.set(userId, now);
+        const otp = String(crypto.randomInt(100000, 1000000));
 
         const mobileStr = String(user.mobile).trim();
-        const cleanMobile = mobileStr.replace(/^\+?91/, '').replace(/\D/g, '') || mobileStr;
+        const cleanMobile = mobileStr.replace(/\D/g, '').replace(/^(?:91|0)(?=\d{10}$)/, '');
         const maskedMobile = mobileStr.length >= 4
             ? `${'*'.repeat(Math.max(0, mobileStr.length - 4))}${mobileStr.slice(-4)}`
             : '****';
 
-        const username = "Experts";
-        const authkey = "ba9dcdcdfcXX";
-        const senderId = "EXTSKL";
-        const accusage = "1";
-        const message = encodeURIComponent(`Your Verification Code for login is ${otp}. - Expertskill Technology.`);
-        const url = `https://mobicomm.dove-sms.com//submitsms.jsp?user=${username}&key=${authkey}&mobile=+91${cleanMobile}&message=${message}&accusage=${accusage}&senderid=${senderId}`;
-
-        try {
-            const response = await fetch(url);
-            if (!response.ok) throw new Error(`SMS provider returned HTTP ${response.status}.`);
-        } catch (smsError) {
-            profileOtpCooldown.delete(userId);
-            console.error('[PROFILE OTP] SMS API Error:', smsError);
-            return res.status(502).json({ success: false, message: 'Unable to send OTP by SMS. Please try again later.' });
+        const smsResult = await sendCustomerOtpSms(cleanMobile, otp);
+        if (!smsResult.success) {
+            console.error('[PROFILE OTP] SMS delivery failed:', smsResult.error);
+            return res.status(502).json({
+                success: false,
+                message: smsResult.code === 'NOT_CONFIGURED'
+                    ? 'Profile OTP SMS is not configured. Contact support.'
+                    : 'Unable to send OTP by SMS. Please try again later.'
+            });
         }
+
+        const sentAt = Date.now();
+        otpStore.set(`profile:${userId}`, otp);
+        otpExpiresAt.set(`profile:${userId}`, sentAt + 5 * 60 * 1000);
+        profileOtpAttempts.set(`profile:${userId}`, 0);
+        profileOtpCooldown.set(userId, sentAt);
 
         console.log(`[PROFILE OTP] Sent via SMS to ${maskedMobile} for ${userId}`);
         return res.json({

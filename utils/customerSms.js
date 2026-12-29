@@ -4,31 +4,56 @@
  */
 
 async function sendCustomerOtpSms(mobile, otp) {
-  const cleanMobile = String(mobile || '').trim().replace(/^\+91/, '').replace(/^0/, '');
-  if (!cleanMobile || cleanMobile.length !== 10) {
+  const digits = String(mobile || '').replace(/\D/g, '');
+  const cleanMobile = digits.length === 12 && digits.startsWith('91')
+    ? digits.slice(2)
+    : digits.length === 11 && digits.startsWith('0')
+      ? digits.slice(1)
+      : digits;
+  if (!/^\d{10}$/.test(cleanMobile)) {
     return { success: false, error: 'Invalid 10-digit mobile number.' };
   }
 
-  const username = process.env.DOVE_SMS_USER || 'Experts';
-  const authkey = process.env.DOVE_SMS_KEY || 'ba9dcdcdfcXX';
-  const senderId = process.env.DOVE_SMS_SENDER_ID || 'EXTSKL';
-  const accusage = '1';
-  const message = encodeURIComponent(`Your Verification Code for login is ${otp}. - Expertskill Technology.`);
-  const url = `https://mobicomm.dove-sms.com//submitsms.jsp?user=${username}&key=${authkey}&mobile=+91${cleanMobile}&message=${message}&accusage=${accusage}&senderid=${senderId}`;
+  const username = String(process.env.DOVE_SMS_USER || '').trim();
+  const authkey = String(process.env.DOVE_SMS_KEY || '').trim();
+  const senderId = String(process.env.DOVE_SMS_SENDER_ID || '').trim();
+  if (!username || !authkey || !senderId) {
+    return {
+      success: false,
+      code: 'NOT_CONFIGURED',
+      error: 'Dove SMS gateway is not configured.'
+    };
+  }
+
+  const params = new URLSearchParams({
+    user: username,
+    key: authkey,
+    mobile: `+91${cleanMobile}`,
+    message: `Your Verification Code for login is ${otp}. - Expertskill Technology.`,
+    accusage: '1',
+    senderid: senderId
+  });
+  const url = `https://mobicomm.dove-sms.com/submitsms.jsp?${params}`;
 
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
     const text = await response.text();
-    const isSuccess = text && text.toLowerCase().includes('success');
+    const isSuccess = response.ok && /success/i.test(text);
     return {
       success: isSuccess,
       rawResponse: text,
-      error: isSuccess ? null : text
+      code: isSuccess ? undefined : 'DELIVERY_REJECTED',
+      error: isSuccess
+        ? null
+        : response.ok
+          ? text || 'SMS provider did not confirm delivery.'
+          : `SMS provider returned HTTP ${response.status}.`
     };
   } catch (err) {
     console.error('Dove SMS API Error:', err.message);
     return {
       success: false,
+      code: 'DELIVERY_ERROR',
       error: err.message
     };
   }
