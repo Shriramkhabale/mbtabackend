@@ -316,10 +316,10 @@ router.post('/submit', async (req, res) => {
       details = {}
     } = req.body;
 
-    if (!userId || !applicantName || !mobileNumber) {
+    if (!userId || !applicantName) {
       return res.status(400).json({ 
         success: false, 
-        message: 'Applicant Name, Mobile Number and User ID are mandatory.' 
+        message: 'Applicant Name and User ID are mandatory.' 
       });
     }
 

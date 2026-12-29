@@ -723,8 +723,9 @@ router.put('/:id/permissions', async (req, res) => {
 });
 
 // PUT request: Update full user profile details (Admin edit)
-router.put('/:id', async (req, res) => {
-    const { name, shopName, businessAddress, email, mobile, role, status, password, walletBalance, retailerId, permissions } = req.body;
+router.put('/:id', async (req, res, next) => {
+    if (req.params.id === 'profile') return next();
+    const { name, shopName, businessAddress, email, mobile, role, status, password, walletBalance, retailerId, permissions } = req.body || {};
 
     try {
         const idParam = (req.params.id || '').toString().trim();
@@ -1229,10 +1230,27 @@ router.put('/profile', (req, res) => {
                 user.shopLogo = '';
             }
 
-            await user.save();
+            await User.updateOne(
+                { _id: user._id },
+                {
+                    $set: {
+                        shopDisplayName: user.shopDisplayName,
+                        businessCategory: user.businessCategory,
+                        shopAddress: user.shopAddress,
+                        city: user.city,
+                        state: user.state,
+                        pincode: user.pincode,
+                        shopLogo: user.shopLogo,
+                    },
+                }
+            );
 
             if (oldLogoUrl && oldLogoUrl !== user.shopLogo) {
-                await deleteOwnShopLogoR2(oldLogoUrl, user.userId);
+                try {
+                    await deleteOwnShopLogoR2(oldLogoUrl, user.userId);
+                } catch (delErr) {
+                    console.warn('Non-fatal old shop logo delete error:', delErr.message);
+                }
             }
 
             return res.json({

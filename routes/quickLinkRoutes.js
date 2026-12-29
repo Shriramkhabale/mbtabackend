@@ -372,4 +372,72 @@ router.post('/reorder', async (req, res) => {
     }
 });
 
+const RetailerMyLink = require('../models/RetailerMyLink');
+
+// Retailer personal My Links (sync & read-only admin view)
+router.get('/my-links/:userId', async (req, res) => {
+  try {
+    const userId = String(req.params.userId || '').trim();
+    if (!userId) return res.json({ success: true, data: [] });
+    const links = await RetailerMyLink.find({ userId }).sort({ createdAt: -1 }).lean();
+    return res.json({ success: true, data: links });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+router.post('/my-links', async (req, res) => {
+  try {
+    const { userId, title, category, url, icon, imgData } = req.body || {};
+    if (!userId || !title || !url) {
+      return res.status(400).json({ success: false, message: 'userId, title and url are required.' });
+    }
+    const created = await RetailerMyLink.create({
+      userId: String(userId).trim(),
+      title: String(title).trim(),
+      category: category || 'link',
+      url: String(url).trim(),
+      icon: icon || '🔗',
+      imgData: imgData || '',
+    });
+    return res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+router.put('/my-links/:id', async (req, res) => {
+  try {
+    const { title, category, url, icon, imgData } = req.body || {};
+    const updated = await RetailerMyLink.findByIdAndUpdate(
+      req.params.id,
+      { $set: { title, category, url, icon, imgData } },
+      { new: true }
+    );
+    if (!updated) return res.status(404).json({ success: false, message: 'Link not found.' });
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+router.delete('/my-links/:id', async (req, res) => {
+  try {
+    await RetailerMyLink.findByIdAndDelete(req.params.id);
+    return res.json({ success: true });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Admin read-only: view all retailer-wise My Links
+router.get('/admin/retailer-my-links', async (_req, res) => {
+  try {
+    const links = await RetailerMyLink.find().sort({ userId: 1, createdAt: -1 }).lean();
+    return res.json({ success: true, data: links });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 module.exports = router;
