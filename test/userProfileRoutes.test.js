@@ -16,6 +16,8 @@ function buildApp() {
 }
 
 test('PUT /api/users/profile security & validation', async (t) => {
+  const originalJwtKey = process.env.JWT_KEY;
+  process.env.JWT_KEY = 'test-session-secret';
   process.env.R2_PUBLIC_ENDPOINT = 'https://example.r2.cloudflarestorage.com';
   process.env.R2_PUBLIC_ACCESS_KEY_ID = 'test-key';
   process.env.R2_PUBLIC_SECRET_ACCESS_KEY = 'test-secret';
@@ -23,12 +25,18 @@ test('PUT /api/users/profile security & validation', async (t) => {
   process.env.R2_PUBLIC_BASE_URL = 'https://assets.mbtravels.in';
 
   const origFindOne = User.findOne;
+  const origUpdateOne = User.updateOne;
   const origS3Send = S3Client.prototype.send;
 
   const s3Calls = [];
+  let failDatabaseUpdate = false;
   S3Client.prototype.send = async (cmd) => {
     s3Calls.push({ name: cmd.constructor.name, input: cmd.input });
     return {};
+  };
+  User.updateOne = async () => {
+    if (failDatabaseUpdate) throw new Error('DB failure');
+    return { acknowledged: true, modifiedCount: 1 };
   };
 
   let mockUser = null;
@@ -45,7 +53,10 @@ test('PUT /api/users/profile security & validation', async (t) => {
 
   t.after(() => {
     User.findOne = origFindOne;
+    User.updateOne = origUpdateOne;
     S3Client.prototype.send = origS3Send;
+    if (originalJwtKey === undefined) delete process.env.JWT_KEY;
+    else process.env.JWT_KEY = originalJwtKey;
     server.close();
   });
 
@@ -100,8 +111,8 @@ test('PUT /api/users/profile security & validation', async (t) => {
   assert.equal(s3Calls.filter((c) => c.name === 'PutObjectCommand').length, 1);
   assert.equal(s3Calls.filter((c) => c.name === 'DeleteObjectCommand').length, 0);
 
-  // 7. Failed DB save cleans up newly uploaded R2 object
-  mockUser.save = async () => { throw new Error('DB failure'); };
+  // 7. Failed DB update cleans up newly uploaded R2 object
+  failDatabaseUpdate = true;
   const fd7 = new FormData();
   fd7.append('shopLogo', new Blob([validPng], { type: 'image/png' }), 'fail.png');
   const r7 = await fetch(base, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: fd7 });
