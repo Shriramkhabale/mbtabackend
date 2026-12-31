@@ -11,6 +11,17 @@ const {
   sanitizeEmployeePermissions
 } = require('../utils/employeePermissions');
 const { createSessionToken } = require('../utils/sessionToken');
+const { memoryUpload, uploadBufferToGridFS } = require('../utils/gridfsStorage');
+
+const employeePhotoUpload = memoryUpload({
+  maxSizeBytes: 5 * 1024 * 1024,
+  fileFilter: (_req, file, callback) => {
+    if (['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Employee photo must be JPG, PNG, or WEBP.'));
+  },
+});
 
 /**
  * Helper to extract canonical Retailer ID from headers, query, body, or session
@@ -428,6 +439,36 @@ router.post('/login', async (req, res) => {
 // ======================================================================
 // 4. EMPLOYEE CRUD & MANAGEMENT (Sections 2, 3, 5, 11, 12, 13)
 // ======================================================================
+
+// POST /api/crm/employees/upload-photo - Upload an employee profile image
+router.post('/upload-photo', (req, res) => {
+  employeePhotoUpload.single('photo')(req, res, async (uploadError) => {
+    if (uploadError) {
+      return res.status(400).json({ success: false, message: uploadError.message || 'Invalid employee photo.' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'Select an employee photo to upload.' });
+    }
+
+    try {
+      const fileId = await uploadBufferToGridFS(req.file.buffer, {
+        filename: req.file.originalname,
+        contentType: req.file.mimetype,
+        metadata: {
+          module: 'employee-profile-photo',
+          retailerId: getReqRetailerId(req),
+        },
+      });
+      return res.status(201).json({
+        success: true,
+        photoUrl: `/api/files/${fileId}`,
+      });
+    } catch (error) {
+      console.error('[Employee Photo Upload] Failed:', error);
+      return res.status(500).json({ success: false, message: 'Could not save employee photo.' });
+    }
+  });
+});
 
 // GET /api/crm/employees - List employees for this retailer
 router.get('/', async (req, res) => {

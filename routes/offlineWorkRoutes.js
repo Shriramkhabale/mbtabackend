@@ -395,7 +395,7 @@ router.post('/submit', async (req, res) => {
       applicationType: finalAppType,
       tabId: finalTabId,
       applicantName,
-      mobileNumber,
+      mobileNumber: typeof mobileNumber === 'string' ? mobileNumber.trim() : '',
       email: email || '',
       feeAmount,
       ackNumber,

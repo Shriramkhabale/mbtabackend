@@ -412,30 +412,37 @@ router.delete('/:id', async (req, res) => {
 
 // POST request: Send OTP for 2FA
 router.post('/send-otp', async (req, res) => {
-    const { mobile } = req.body;
+    const mobile = String(req.body?.mobile || '').trim();
     
-    if (!mobile || mobile.length !== 10) {
+    if (!/^\d{10}$/.test(mobile)) {
         return res.status(400).json({ success: false, message: 'Enter valid 10-digit number' });
     }
 
     const serverOtp = String(crypto.randomInt(100000, 1000000));
     try {
-        const smsResult = await sendCustomerOtpSms(mobile, serverOtp);
-        if (!smsResult.success) {
-            console.error('[LOGIN OTP] SMS delivery failed:', smsResult.error);
-            return res.status(502).json({
-                success: false,
-                message: smsResult.code === 'NOT_CONFIGURED'
-                    ? 'OTP SMS is not configured. Contact support.'
-                    : 'Unable to send OTP by SMS. Please try again later.'
-            });
+        const developmentMode = process.env.NODE_ENV !== 'production'
+            && process.env.OTP_DEV_MODE === 'true';
+        if (!developmentMode) {
+            const smsResult = await sendCustomerOtpSms(mobile, serverOtp);
+            if (!smsResult.success) {
+                console.error('[LOGIN OTP] SMS delivery failed:', smsResult.error);
+                return res.status(502).json({
+                    success: false,
+                    message: smsResult.code === 'NOT_CONFIGURED'
+                        ? 'OTP SMS is not configured. Contact support.'
+                        : 'Unable to send OTP by SMS. Please try again later.'
+                });
+            }
         }
 
         otpStore.set(mobile, serverOtp);
         otpExpiresAt.set(mobile, Date.now() + 10 * 60 * 1000);
         res.status(200).json({
             success: true,
-            message: 'OTP sent successfully via SMS'
+            message: developmentMode
+                ? 'Development OTP generated. SMS was not sent.'
+                : 'OTP sent successfully via SMS',
+            ...(developmentMode ? { developmentOtp: serverOtp } : {})
         });
     } catch (error) {
         console.error("SMS API Error:", error);
