@@ -5,7 +5,7 @@ const offlineWorkApplicationSchema = new mongoose.Schema({
     applicationType: { type: String, required: true },
     tabId: { type: String, default: '' },
     applicantName: { type: String, required: true },
-    mobileNumber: { type: String, required: true },
+    mobileNumber: { type: String, default: '' },
     email: { type: String, default: '' },
     feeAmount: { type: Number, default: 0 },
     ackNumber: { type: String, required: true, unique: true },

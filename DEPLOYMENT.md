@@ -85,6 +85,12 @@ sudo npm install -g pm2
    EASYOCR_MODULE_PATH=/var/www/mb-mitra/.EasyOCR
    ```
 
+#### OTP Delivery
+
+- For real SMS delivery in development or production, configure `DOVE_SMS_USER`, `DOVE_SMS_KEY`, and `DOVE_SMS_SENDER_ID` with active Dove SMS account values in the backend environment.
+- For local-only testing without SMS credentials, set `OTP_DEV_MODE=true` and do not set `NODE_ENV=production`. The login screen will show the generated OTP; no SMS is sent.
+- Always set `NODE_ENV=production` on the live backend. Development OTP mode is disabled in production, so missing or invalid SMS configuration will fail rather than expose an OTP.
+
 ---
 
 ### 4. Process Management with PM2

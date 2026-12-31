@@ -465,28 +465,6 @@
     "description": "asdyuiophgf",
     "fields": [
       {
-        "name": "name_7235",
-        "label": "name",
-        "type": "text",
-        "placeholder": "nooo",
-        "icon": "📝",
-        "required": true,
-        "hidden": false,
-        "gridSpan": 1,
-        "options": []
-      },
-      {
-        "name": "phone_number_3437",
-        "label": "phone number",
-        "type": "tel",
-        "placeholder": "sdfg",
-        "icon": "📝",
-        "required": true,
-        "hidden": false,
-        "gridSpan": 1,
-        "options": []
-      },
-      {
         "name": "email_6579",
         "label": "email",
         "type": "email",
@@ -496,9 +474,63 @@
         "hidden": false,
         "gridSpan": 1,
         "options": []
+      },
+      {
+        "name": "testing_msg_9960",
+        "label": "testing msg",
+        "type": "text",
+        "placeholder": "why this kolavery d",
+        "icon": "😂",
+        "required": false,
+        "hidden": false,
+        "gridSpan": 1,
+        "options": []
       }
     ],
     "coverImage": "",
     "cardImage": "/api/files/6b2273881c11c93934d218ef"
+  },
+  {
+    "id": "offline_abc",
+    "label": "ABC",
+    "icon": "📁",
+    "fee": 50,
+    "badge": "Manual Processing",
+    "description": "s",
+    "fields": [
+      {
+        "name": "no_need__9664",
+        "label": "No Need",
+        "type": "text",
+        "placeholder": "vv",
+        "icon": "📝",
+        "required": false,
+        "hidden": false,
+        "gridSpan": 1,
+        "options": []
+      },
+      {
+        "name": "ehy_6833",
+        "label": "ehy",
+        "type": "text",
+        "placeholder": "rrf",
+        "icon": "📝",
+        "required": false,
+        "hidden": false,
+        "gridSpan": 1,
+        "options": []
+      },
+      {
+        "name": "frb_6904",
+        "label": "frb",
+        "type": "tel",
+        "placeholder": "",
+        "icon": "📝",
+        "required": false,
+        "hidden": false,
+        "gridSpan": 1,
+        "options": []
+      }
+    ]
   }
 ]
