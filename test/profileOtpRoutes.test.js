@@ -11,6 +11,8 @@ test('profile OTP is only reported sent after the SMS provider accepts it', asyn
     user: process.env.DOVE_SMS_USER,
     key: process.env.DOVE_SMS_KEY,
     senderId: process.env.DOVE_SMS_SENDER_ID,
+    nodeEnv: process.env.NODE_ENV,
+    devMode: process.env.OTP_DEV_MODE,
   };
   delete process.env.DOVE_SMS_USER;
   delete process.env.DOVE_SMS_KEY;
@@ -51,15 +53,29 @@ test('profile OTP is only reported sent after the SMS provider accepts it', asyn
     else process.env.DOVE_SMS_KEY = originalSmsEnv.key;
     if (originalSmsEnv.senderId === undefined) delete process.env.DOVE_SMS_SENDER_ID;
     else process.env.DOVE_SMS_SENDER_ID = originalSmsEnv.senderId;
+    if (originalSmsEnv.nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalSmsEnv.nodeEnv;
+    if (originalSmsEnv.devMode === undefined) delete process.env.OTP_DEV_MODE;
+    else process.env.OTP_DEV_MODE = originalSmsEnv.devMode;
     server.close();
   });
 
-  const requestOtp = () => originalFetch(endpoint, {
+  const requestOtp = (userId = 'MBTAR001') => originalFetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId: 'MBTAR001' }),
+    body: JSON.stringify({ userId }),
   });
 
+  process.env.NODE_ENV = 'development';
+  process.env.OTP_DEV_MODE = 'true';
+  const developmentResponse = await requestOtp('MBTARLOCAL');
+  const developmentData = await developmentResponse.json();
+  assert.equal(developmentResponse.status, 200);
+  assert.match(developmentData.developmentOtp, /^\d{6}$/);
+  assert.match(developmentData.message, /SMS was not sent/);
+  assert.equal(providerCalls, 0);
+
+  process.env.NODE_ENV = 'production';
   const unconfiguredResponse = await requestOtp();
   assert.equal(unconfiguredResponse.status, 502);
   assert.match((await unconfiguredResponse.json()).message, /not configured/i);

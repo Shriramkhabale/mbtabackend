@@ -913,15 +913,19 @@ router.post('/profile/send-otp', async (req, res) => {
             ? `${'*'.repeat(Math.max(0, mobileStr.length - 4))}${mobileStr.slice(-4)}`
             : '****';
 
-        const smsResult = await sendCustomerOtpSms(cleanMobile, otp);
-        if (!smsResult.success) {
-            console.error('[PROFILE OTP] SMS delivery failed:', smsResult.error);
-            return res.status(502).json({
-                success: false,
-                message: smsResult.code === 'NOT_CONFIGURED'
-                    ? 'Profile OTP SMS is not configured. Contact support.'
-                    : 'Unable to send OTP by SMS. Please try again later.'
-            });
+        const developmentMode = process.env.NODE_ENV !== 'production'
+            && process.env.OTP_DEV_MODE === 'true';
+        if (!developmentMode) {
+            const smsResult = await sendCustomerOtpSms(cleanMobile, otp);
+            if (!smsResult.success) {
+                console.error('[PROFILE OTP] SMS delivery failed:', smsResult.error);
+                return res.status(502).json({
+                    success: false,
+                    message: smsResult.code === 'NOT_CONFIGURED'
+                        ? 'Profile OTP SMS is not configured. Contact support.'
+                        : 'Unable to send OTP by SMS. Please try again later.'
+                });
+            }
         }
 
         const sentAt = Date.now();
@@ -930,12 +934,15 @@ router.post('/profile/send-otp', async (req, res) => {
         profileOtpAttempts.set(`profile:${userId}`, 0);
         profileOtpCooldown.set(userId, sentAt);
 
-        console.log(`[PROFILE OTP] Sent via SMS to ${maskedMobile} for ${userId}`);
+        console.log(`[PROFILE OTP] ${developmentMode ? 'Generated in development mode' : 'Sent via SMS'} for ${userId}`);
         return res.json({
             success: true,
-            message: `OTP sent to registered mobile ${maskedMobile}`,
+            message: developmentMode
+                ? 'Development OTP generated. SMS was not sent.'
+                : `OTP sent to registered mobile ${maskedMobile}`,
             maskedMobile,
             expiresInSeconds: 300,
+            ...(developmentMode ? { developmentOtp: otp } : {}),
         });
     } catch (error) {
         return res.status(500).json({ success: false, message: 'Failed to send OTP.' });
