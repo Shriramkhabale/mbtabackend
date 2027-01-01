@@ -2,7 +2,7 @@ const { PDFParse } = require('pdf-parse');
 const { PDFDocument } = require('pdf-lib');
 const {
   parseIncomingPdf,
-  saveTempOutput
+  saveToolOutput
 } = require('./toolHelpers');
 
 /**
@@ -366,7 +366,7 @@ async function callPdfToHtmlAi(options = {}) {
 </html>`;
 
   // 5. Save HTML output file
-  const tempFile = saveTempOutput(Buffer.from(fullHtml, 'utf8'), 'html', 'pdf_to_html', userId);
+  const tempFile = await saveToolOutput(Buffer.from(fullHtml, 'utf8'), 'html', 'pdf_to_html', userId);
 
   return {
     status: 'Success',

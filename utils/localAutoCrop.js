@@ -11,7 +11,7 @@
 
 const path = require('path');
 const fs = require('fs');
-const { saveTempOutput, runPythonWorker, resolveOutputDimensions } = require('./toolHelpers');
+const { saveToolOutput, runPythonWorker, resolveOutputDimensions } = require('./toolHelpers');
 
 const PY_SCRIPT = path.join(__dirname, 'local_auto_crop.py');
 
@@ -74,7 +74,7 @@ async function cropCardLocal(imageBuffer, options = {}, userId = 'retailer') {
   }
 
   const outputExt = (options.format || options.settings?.format || 'png').toLowerCase().replace('jpeg', 'jpg');
-  const saved = saveTempOutput(pngBuffer, outputExt, `id_crop_${cropType}`, userId);
+  const saved = await saveToolOutput(pngBuffer, outputExt, `id_crop_${cropType}`, userId);
 
   return {
     success: true,

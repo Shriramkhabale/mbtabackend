@@ -2,8 +2,26 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
+const {
+  uploadFileToR2,
+  getObjectFromR2,
+  deleteObjectFromR2,
+  purgeExpiredObjectsFromR2,
+  validateR2Config
+} = require('./r2Storage');
 
 const TEMP_DIR = path.join(__dirname, '..', 'uploads', 'temp');
+const TOOL_OUTPUT_R2_PREFIX = 'tool-results/';
+const TOOL_OUTPUT_TTL_MS = 30 * 60 * 1000;
+const TOOL_OUTPUT_CONTENT_TYPES = {
+  pdf: 'application/pdf',
+  html: 'text/html; charset=utf-8',
+  htm: 'text/html; charset=utf-8',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  txt: 'text/plain; charset=utf-8',
+};
 
 /**
  * Ensure temporary uploads directory exists
@@ -365,11 +383,31 @@ async function resolveIncomingDocument(options = {}) {
       }
 
       const tempFilePath = path.join(TEMP_DIR, safeFileName);
-      if (!fs.existsSync(tempFilePath)) {
+      if (fs.existsSync(tempFilePath)) {
+        buffer = fs.readFileSync(tempFilePath);
+      } else if (getToolOutputStorageMode() === 'r2') {
+        const key = `${TOOL_OUTPUT_R2_PREFIX}${safeFileName}`;
+        const storedFile = await getObjectFromR2(key);
+        const expiresAt = Number(storedFile.metadata.tooloutputexpiresat);
+        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+          await deleteObjectFromR2(key);
+          throw new Error('Referenced document has expired or was removed from temporary storage. Please re-upload.');
+        }
+
+        const storedUserId = storedFile.metadata.tooloutputuserid;
+        if (tokenVerified && storedUserId &&
+            storedUserId !== String(tokenUserId).replace(/[^a-zA-Z0-9_-]/g, '')) {
+          throw new Error('Forbidden: This download token does not belong to the stored document.');
+        }
+
+        const chunks = [];
+        for await (const chunk of storedFile.body) {
+          chunks.push(Buffer.from(chunk));
+        }
+        buffer = Buffer.concat(chunks);
+      } else {
         throw new Error('Referenced document has expired or was removed from temporary storage. Please re-upload.');
       }
-
-      buffer = fs.readFileSync(tempFilePath);
     }
     // 3c. Local static uploads: /uploads/...
     else if (rawUrl.startsWith('/uploads/') || rawUrl.startsWith('uploads/')) {
@@ -498,26 +536,72 @@ async function parseIncomingImage(fileData, fileUrl, context = {}) {
 /**
  * Safely saves output buffer into temporary directory with ownership tracking
  */
-function saveTempOutput(dataBuffer, extension = 'pdf', prefix = 'processed', userId = 'retailer') {
-  ensureTempDir();
-  autoPurgeOldTempFiles();
-
+function createTempOutputReference(extension = 'pdf', prefix = 'processed', userId = 'retailer') {
   const rand = crypto.randomBytes(8).toString('hex');
   const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeUser = (userId || 'user').replace(/[^a-zA-Z0-9_-]/g, '');
-  const fileName = `${safePrefix}_${safeUser}_${Date.now()}_${rand}.${extension}`;
-  const filePath = path.join(TEMP_DIR, fileName);
-
-  fs.writeFileSync(filePath, Buffer.from(dataBuffer));
-
+  const safeExtension = String(extension).replace(/^\./, '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'bin';
+  const fileName = `${safePrefix}_${safeUser}_${Date.now()}_${rand}.${safeExtension}`;
   const downloadToken = generateDownloadToken(fileName, userId);
 
   return {
-    filePath,
     fileName,
     fileUrl: `/api/tools/download/${fileName}?token=${downloadToken}`,
     relativeUrl: `/api/tools/download/${fileName}`,
     downloadToken
+  };
+}
+
+function saveTempOutput(dataBuffer, extension = 'pdf', prefix = 'processed', userId = 'retailer') {
+  ensureTempDir();
+  autoPurgeOldTempFiles();
+
+  const reference = createTempOutputReference(extension, prefix, userId);
+  const filePath = path.join(TEMP_DIR, reference.fileName);
+  fs.writeFileSync(filePath, Buffer.from(dataBuffer));
+
+  return { ...reference, filePath };
+}
+
+function getToolOutputStorageMode() {
+  const configuredMode = String(process.env.TOOL_OUTPUT_STORAGE || '').trim().toLowerCase();
+  const storageMode = configuredMode ||
+    (process.env.NODE_ENV === 'production' || validateR2Config().valid ? 'r2' : 'local');
+  if (!['local', 'r2'].includes(storageMode)) {
+    throw new Error('TOOL_OUTPUT_STORAGE must be set to "local" or "r2".');
+  }
+  return storageMode;
+}
+
+async function saveToolOutput(dataBuffer, extension = 'pdf', prefix = 'processed', userId = 'retailer') {
+  const storageMode = getToolOutputStorageMode();
+  if (storageMode === 'local') {
+    return saveTempOutput(dataBuffer, extension, prefix, userId);
+  }
+
+  await purgeExpiredObjectsFromR2(TOOL_OUTPUT_R2_PREFIX, TOOL_OUTPUT_TTL_MS);
+
+  const reference = createTempOutputReference(extension, prefix, userId);
+  const safeUser = (userId || 'user').replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeExtension = String(extension).replace(/^\./, '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'bin';
+  const key = `${TOOL_OUTPUT_R2_PREFIX}${reference.fileName}`;
+  const expiresAt = Date.now() + TOOL_OUTPUT_TTL_MS;
+
+  await uploadFileToR2({
+    key,
+    body: Buffer.from(dataBuffer),
+    contentType: TOOL_OUTPUT_CONTENT_TYPES[safeExtension] || 'application/octet-stream',
+    metadata: {
+      tooloutputuserid: safeUser,
+      tooloutputexpiresat: String(expiresAt),
+    },
+  });
+
+  return {
+    ...reference,
+    filePath: null,
+    storageKey: key,
+    expiresAt,
   };
 }
 
@@ -810,6 +894,8 @@ module.exports = {
   generateDownloadToken,
   verifyDownloadToken,
   saveTempOutput,
+  saveToolOutput,
+  getToolOutputStorageMode,
   verifyFileOwnership,
   cleanupTempFiles,
   autoPurgeOldTempFiles,

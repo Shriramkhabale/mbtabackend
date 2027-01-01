@@ -376,9 +376,12 @@ router.get('/earnings/my', authenticateRetailer, async (req, res) => {
 const authenticateAdmin = async (req, res, next) => {
   try {
     const authorization = req.get('authorization') || '';
-    const match = /^Bearer\s+(.+)$/i.exec(authorization);
-    const session = match && verifySessionToken(match[1]);
-    if (session && session.userId) {
+    if (authorization) {
+      const match = /^Bearer\s+(.+)$/i.exec(authorization);
+      const session = match && verifySessionToken(match[1], ['admin', 'retailer', 'staff']);
+      if (!session) {
+        return res.status(401).json({ success: false, message: 'Admin authentication required.' });
+      }
       if (session.role !== 'admin') {
         return res.status(403).json({ success: false, message: 'Admin access required.' });
       }

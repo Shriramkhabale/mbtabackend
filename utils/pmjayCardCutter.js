@@ -2,7 +2,7 @@ const { PDFDocument } = require('pdf-lib');
 const { PDFParse } = require('pdf-parse');
 const {
   parseIncomingPdf,
-  saveTempOutput,
+  saveToolOutput,
   resolveOutputDimensions,
   generateA4CardGridLayout,
   detectCardPdfBoxes,
@@ -149,7 +149,7 @@ async function callPmjayCardCutterAi(options = {}) {
 
   // 6. Save output PDF
   const outputPdfBytes = await destDoc.save();
-  const tempFile = saveTempOutput(outputPdfBytes, 'pdf', 'pmjay_ayushman_cutter', userId);
+  const tempFile = await saveToolOutput(outputPdfBytes, 'pdf', 'pmjay_ayushman_cutter', userId);
 
   return {
     status: 'Success',
