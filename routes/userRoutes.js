@@ -10,6 +10,69 @@ const otpStore = new Map(); // In-memory store for OTPs
 const otpExpiresAt = new Map();
 const retailerLoginChallenges = new Map();
 
+const slugifyProfilePart = (value) => String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+const ensurePublicProfileSlug = (user) => {
+    if (user.publicProfileSlug) return user.publicProfileSlug;
+    const name = slugifyProfilePart(user.shopDisplayName || user.shopName || user.name || 'shop').slice(0, 60);
+    const id = slugifyProfilePart(user.userId || user.retailerId || String(user._id)).slice(0, 40);
+    user.publicProfileSlug = `${name || 'shop'}-${id}`;
+    return user.publicProfileSlug;
+};
+
+const getUserSession = (req) => {
+    const authHeader = req.get('authorization') || '';
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+    return match ? verifySessionToken(match[1]) : null;
+};
+
+const normalizePublicProfileFields = (rawFields) => {
+    let fields = rawFields;
+    if (typeof fields === 'string') {
+        try {
+            fields = JSON.parse(fields);
+        } catch {
+            return { ok: false, message: 'Custom profile fields must be valid JSON.' };
+        }
+    }
+    if (!Array.isArray(fields)) {
+        return { ok: false, message: 'Custom profile fields must be a list.' };
+    }
+    if (fields.length > 10) {
+        return { ok: false, message: 'You can add up to 10 custom profile fields.' };
+    }
+
+    const normalized = [];
+    const names = new Set();
+    for (const field of fields) {
+        if (!field || typeof field !== 'object' || Array.isArray(field) ||
+            typeof field.name !== 'string' || typeof field.value !== 'string') {
+            return { ok: false, message: 'Each custom field must have a text name and value.' };
+        }
+        const name = field.name.trim();
+        const value = field.value.trim();
+        if (!name && !value) continue;
+        if (!name || !value) {
+            return { ok: false, message: 'Each custom field needs both a name and a value.' };
+        }
+        if (name.length > 50 || value.length > 250) {
+            return { ok: false, message: 'Custom field names are limited to 50 characters and values to 250 characters.' };
+        }
+        const normalizedName = name.toLowerCase();
+        if (names.has(normalizedName)) {
+            return { ok: false, message: 'Custom field names must be unique.' };
+        }
+        names.add(normalizedName);
+        normalized.push({ name, value });
+    }
+    return { ok: true, value: normalized };
+};
+
 // GET request: Fetch all users
 router.get('/', async (req, res) => {
     try {
@@ -900,7 +963,7 @@ router.post('/profile/verify-password', async (req, res) => {
             return res.status(400).json({ success: false, message: 'User ID and password are required.' });
         }
 
-        const user = await User.findOne({ userId }).lean();
+        const user = await User.findOne({ userId });
         if (!user) return res.status(404).json({ success: false, message: 'Retailer not found.' });
 
         if (!user.profilePassword) {
@@ -910,6 +973,9 @@ router.post('/profile/verify-password', async (req, res) => {
         if (user.profilePassword !== password) {
             return res.status(401).json({ success: false, message: 'Incorrect profile password. Please try again.' });
         }
+
+        const publicProfileSlug = ensurePublicProfileSlug(user);
+        if (user.isModified('publicProfileSlug')) await user.save();
 
         const maskTail = (val) => {
             const s = String(val || '').trim();
@@ -923,6 +989,7 @@ router.post('/profile/verify-password', async (req, res) => {
                 retailerDetails: {
                     retailerId: user.userId,
                     fullName: user.name || 'Not Available',
+                    profileImage: user.retailerProfileImage || '',
                     agencyName: user.shopDisplayName || user.shopName || user.name || 'Not Available',
                     registeredMobile: user.mobile || 'Not Available',
                     registeredEmail: user.email || 'Not Available',
@@ -945,6 +1012,8 @@ router.post('/profile/verify-password', async (req, res) => {
                         facebook: user.socialLinks?.facebook || '',
                         instagram: user.socialLinks?.instagram || '',
                     },
+                    publicProfileSlug,
+                    publicProfileFields: user.publicProfileFields || [],
                 },
                 businessGst: {
                     companyName: user.shopDisplayName || user.shopName || user.name || 'Not Available',
@@ -1121,14 +1190,14 @@ const path = require('path');
 const multer = require('multer');
 const { S3Client, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 
-const shopLogoUpload = multer({
+const profileImageUpload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 5 * 1024 * 1024 },
+    limits: { fileSize: 5 * 1024 * 1024, files: 2 },
     fileFilter: (_req, file, cb) => {
         if (['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.mimetype)) {
             cb(null, true);
         } else {
-            cb(new Error('Only JPG, PNG, and WEBP images are allowed for shop logo.'));
+            cb(new Error('Only JPG, PNG, and WEBP images are allowed.'));
         }
     },
 });
@@ -1148,7 +1217,7 @@ const getShopPublicR2Client = () => {
     return shopPublicR2Client;
 };
 
-const deleteOwnShopLogoR2 = async (url, ownerUserId) => {
+const deleteOwnProfileAssetR2 = async (url, ownerUserId, assetDirectory) => {
     if (!url || typeof url !== 'string' || !ownerUserId) return;
     let parsed;
     try {
@@ -1158,15 +1227,48 @@ const deleteOwnShopLogoR2 = async (url, ownerUserId) => {
     }
     if (parsed.hostname !== 'assets.mbtravels.in') return;
     const key = parsed.pathname.replace(/^\/+/, '');
-    if (!key.startsWith(`mbta/shop-logos/${ownerUserId}_`)) return;
+    if (!key.startsWith(`mbta/${assetDirectory}/${ownerUserId}_`)) return;
     try {
         await getShopPublicR2Client().send(new DeleteObjectCommand({
             Bucket: process.env.R2_PUBLIC_BUCKET_NAME.trim(),
             Key: key,
         }));
     } catch (err) {
-        console.error('Error removing old shop logo R2 object:', err.message);
+        console.error('Error removing old profile R2 object:', err.message);
     }
+};
+
+const deleteOwnShopLogoR2 = (url, ownerUserId) =>
+    deleteOwnProfileAssetR2(url, ownerUserId, 'shop-logos');
+
+const deleteOwnRetailerProfileImageR2 = (url, ownerUserId) =>
+    deleteOwnProfileAssetR2(url, ownerUserId, 'retailer-profile-images');
+
+const detectImageFormat = (buffer) => {
+    if (buffer && buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpeg';
+    if (buffer && buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 &&
+        buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a) return 'png';
+    if (buffer && buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+    return '';
+};
+
+const uploadProfileAssetR2 = async (file, userId, assetDirectory) => {
+    const mimeToFormat = { 'image/jpeg': 'jpeg', 'image/jpg': 'jpeg', 'image/png': 'png', 'image/webp': 'webp' };
+    if (!file || detectImageFormat(file.buffer) !== mimeToFormat[file.mimetype]) {
+        throw new Error('Invalid or mismatched image file content.');
+    }
+
+    const safeName = path.basename(file.originalname || 'image').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const key = `mbta/${assetDirectory}/${userId}_${Date.now()}_${safeName}`;
+    const bucket = process.env.R2_PUBLIC_BUCKET_NAME.trim();
+    const baseUrl = process.env.R2_PUBLIC_BASE_URL.trim().replace(/\/+$/, '');
+    await getShopPublicR2Client().send(new PutObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        Body: file.buffer,
+        ContentType: file.mimetype || 'image/jpeg',
+    }));
+    return `${baseUrl}/${key}`;
 };
 
 router.put('/profile', (req, res) => {
@@ -1177,12 +1279,15 @@ router.put('/profile', (req, res) => {
         return res.status(401).json({ success: false, message: 'Unauthorized. Valid session token required.' });
     }
 
-    shopLogoUpload.single('shopLogo')(req, res, async (uploadErr) => {
+    profileImageUpload.fields([
+        { name: 'shopLogo', maxCount: 1 },
+        { name: 'retailerProfileImage', maxCount: 1 },
+    ])(req, res, async (uploadErr) => {
         if (uploadErr) {
             return res.status(400).json({ success: false, message: uploadErr.message || 'Invalid image upload.' });
         }
 
-        let uploadedLogoUrl = '';
+        const uploadedAssets = [];
         try {
             const user = await User.findOne({ userId: session.userId });
             if (!user) {
@@ -1190,6 +1295,9 @@ router.put('/profile', (req, res) => {
             }
 
             const oldLogoUrl = user.shopLogo || '';
+            const oldRetailerProfileImageUrl = user.retailerProfileImage || '';
+            const shopLogoFile = req.files?.shopLogo?.[0];
+            const retailerProfileImageFile = req.files?.retailerProfileImage?.[0];
             const cleanStr = (v, maxLen = 160) => (typeof v === 'string' ? v.trim().slice(0, maxLen) : undefined);
 
             const shopDisplayName = cleanStr(req.body?.shopDisplayName, 120);
@@ -1199,6 +1307,35 @@ router.put('/profile', (req, res) => {
             const state = cleanStr(req.body?.state, 80);
             const pincode = cleanStr(req.body?.pincode, 12);
             const shopPhone = cleanStr(req.body?.shopPhone, 15);
+            const sharingFieldsProvided = ['businessDescription', 'whatsapp', 'facebook', 'instagram', 'publicProfileFields']
+                .some((field) => Object.prototype.hasOwnProperty.call(req.body || {}, field));
+            let businessDescription = user.businessDescription || '';
+            let socialLinks = user.socialLinks || {};
+            let publicProfileFields = user.publicProfileFields || [];
+
+            if (sharingFieldsProvided) {
+                businessDescription = cleanStr(req.body?.businessDescription ?? user.businessDescription ?? '', 500);
+                const waCheck = normalizeWhatsAppLink(req.body?.whatsapp ?? user.socialLinks?.whatsapp);
+                if (!waCheck.ok) return res.status(400).json({ success: false, message: waCheck.message });
+                const fbCheck = validateHttpsSocialUrl(req.body?.facebook ?? user.socialLinks?.facebook, 'Facebook URL');
+                if (!fbCheck.ok) return res.status(400).json({ success: false, message: fbCheck.message });
+                const igCheck = validateHttpsSocialUrl(req.body?.instagram ?? user.socialLinks?.instagram, 'Instagram URL');
+                if (!igCheck.ok) return res.status(400).json({ success: false, message: igCheck.message });
+
+                socialLinks = {
+                    whatsapp: waCheck.value,
+                    facebook: fbCheck.value,
+                    instagram: igCheck.value,
+                };
+                if (Object.prototype.hasOwnProperty.call(req.body || {}, 'publicProfileFields')) {
+                    const fieldsCheck = normalizePublicProfileFields(req.body.publicProfileFields);
+                    if (!fieldsCheck.ok) return res.status(400).json({ success: false, message: fieldsCheck.message });
+                    publicProfileFields = fieldsCheck.value;
+                }
+                user.businessDescription = businessDescription;
+                user.socialLinks = socialLinks;
+                user.publicProfileFields = publicProfileFields;
+            }
 
             if (pincode !== undefined && pincode !== '' && !/^\d{6}$/.test(pincode)) {
                 return res.status(400).json({ success: false, message: 'Pincode must be a valid 6-digit number.' });
@@ -1214,37 +1351,26 @@ router.put('/profile', (req, res) => {
             if (state !== undefined) user.state = state;
             if (pincode !== undefined) user.pincode = pincode;
             if (shopPhone !== undefined) user.shopPhone = shopPhone;
+            const publicProfileSlug = ensurePublicProfileSlug(user);
 
-            if (req.file) {
-                const buf = req.file.buffer;
-                let detected = null;
-                if (buf && buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-                    detected = 'jpeg';
-                } else if (buf && buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) {
-                    detected = 'png';
-                } else if (buf && buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
-                    detected = 'webp';
-                }
-                const mimeToFmt = { 'image/jpeg': 'jpeg', 'image/jpg': 'jpeg', 'image/png': 'png', 'image/webp': 'webp' };
-                const declared = mimeToFmt[req.file.mimetype];
-                if (!detected || detected !== declared) {
-                    return res.status(400).json({ success: false, message: 'Invalid or mismatched image file content.' });
-                }
+            if (shopLogoFile && detectImageFormat(shopLogoFile.buffer) !== ({ 'image/jpeg': 'jpeg', 'image/jpg': 'jpeg', 'image/png': 'png', 'image/webp': 'webp' })[shopLogoFile.mimetype]) {
+                return res.status(400).json({ success: false, message: 'Invalid or mismatched shop logo image content.' });
+            }
+            if (retailerProfileImageFile && detectImageFormat(retailerProfileImageFile.buffer) !== ({ 'image/jpeg': 'jpeg', 'image/jpg': 'jpeg', 'image/png': 'png', 'image/webp': 'webp' })[retailerProfileImageFile.mimetype]) {
+                return res.status(400).json({ success: false, message: 'Invalid or mismatched retailer profile image content.' });
+            }
 
-                const safeName = path.basename(req.file.originalname || 'logo').replace(/[^a-zA-Z0-9._-]/g, '_');
-                const key = `mbta/shop-logos/${user.userId}_${Date.now()}_${safeName}`;
-                const bucket = process.env.R2_PUBLIC_BUCKET_NAME.trim();
-                const baseUrl = process.env.R2_PUBLIC_BASE_URL.trim().replace(/\/+$/, '');
-                await getShopPublicR2Client().send(new PutObjectCommand({
-                    Bucket: bucket,
-                    Key: key,
-                    Body: req.file.buffer,
-                    ContentType: req.file.mimetype || 'image/jpeg',
-                }));
-                uploadedLogoUrl = `${baseUrl}/${key}`;
-                user.shopLogo = uploadedLogoUrl;
+            if (shopLogoFile) {
+                user.shopLogo = await uploadProfileAssetR2(shopLogoFile, user.userId, 'shop-logos');
+                uploadedAssets.push({ url: user.shopLogo, remove: deleteOwnShopLogoR2 });
             } else if (req.body?.removeShopLogo === 'true' || req.body?.removeShopLogo === true) {
                 user.shopLogo = '';
+            }
+            if (retailerProfileImageFile) {
+                user.retailerProfileImage = await uploadProfileAssetR2(retailerProfileImageFile, user.userId, 'retailer-profile-images');
+                uploadedAssets.push({ url: user.retailerProfileImage, remove: deleteOwnRetailerProfileImageR2 });
+            } else if (req.body?.removeRetailerProfileImage === 'true' || req.body?.removeRetailerProfileImage === true) {
+                user.retailerProfileImage = '';
             }
 
             await User.updateOne(
@@ -1259,6 +1385,13 @@ router.put('/profile', (req, res) => {
                         pincode: user.pincode,
                         shopPhone: user.shopPhone,
                         shopLogo: user.shopLogo,
+                        retailerProfileImage: user.retailerProfileImage,
+                        publicProfileSlug,
+                        ...(sharingFieldsProvided ? {
+                            businessDescription,
+                            socialLinks,
+                            publicProfileFields,
+                        } : {}),
                     },
                 }
             );
@@ -1270,10 +1403,18 @@ router.put('/profile', (req, res) => {
                     console.warn('Non-fatal old shop logo delete error:', delErr.message);
                 }
             }
+            if (oldRetailerProfileImageUrl && oldRetailerProfileImageUrl !== user.retailerProfileImage) {
+                try {
+                    await deleteOwnRetailerProfileImageR2(oldRetailerProfileImageUrl, user.userId);
+                } catch (delErr) {
+                    console.warn('Non-fatal old retailer profile image delete error:', delErr.message);
+                }
+            }
 
             return res.json({
                 success: true,
                 message: 'Profile updated successfully.',
+                retailerProfileImage: user.retailerProfileImage || '',
                 shopProfile: {
                     shopLogo: user.shopLogo || '',
                     shopDisplayName: user.shopDisplayName || user.shopName || '',
@@ -1282,12 +1423,21 @@ router.put('/profile', (req, res) => {
                     city: user.city || '',
                     state: user.state || '',
                     pincode: user.pincode || '',
+                    shopPhone: user.shopPhone || '',
+                    businessDescription: user.businessDescription || '',
+                    socialLinks: {
+                        whatsapp: user.socialLinks?.whatsapp || '',
+                        facebook: user.socialLinks?.facebook || '',
+                        instagram: user.socialLinks?.instagram || '',
+                    },
+                    publicProfileSlug,
+                    publicProfileFields: user.publicProfileFields || [],
                 },
             });
         } catch (error) {
             console.error('PUT /api/users/profile error:', error);
-            if (uploadedLogoUrl) {
-                await deleteOwnShopLogoR2(uploadedLogoUrl, session.userId);
+            for (const uploadedAsset of uploadedAssets) {
+                await uploadedAsset.remove(uploadedAsset.url, session.userId);
             }
             return res.status(500).json({ success: false, message: error.message || 'Failed to update profile.' });
         }
@@ -1358,6 +1508,12 @@ router.put('/profile/sharing', async (req, res) => {
             facebook: fbCheck.value,
             instagram: igCheck.value,
         };
+        if (Object.prototype.hasOwnProperty.call(req.body || {}, 'publicProfileFields')) {
+            const fieldsCheck = normalizePublicProfileFields(req.body.publicProfileFields);
+            if (!fieldsCheck.ok) return res.status(400).json({ success: false, message: fieldsCheck.message });
+            user.publicProfileFields = fieldsCheck.value;
+        }
+        const publicProfileSlug = ensurePublicProfileSlug(user);
         await user.save();
 
         return res.json({
@@ -1366,6 +1522,8 @@ router.put('/profile/sharing', async (req, res) => {
             sharing: {
                 businessDescription: user.businessDescription,
                 socialLinks: user.socialLinks,
+                publicProfileSlug,
+                publicProfileFields: user.publicProfileFields || [],
             },
         });
     } catch (error) {
@@ -1375,6 +1533,49 @@ router.put('/profile/sharing', async (req, res) => {
 });
 
 // GET /api/users/public-profile/:retailerId — Public-safe digital business card data
+const buildPublicRetailerProfile = (user) => ({
+    retailerId: user.userId,
+    publicProfileSlug: user.publicProfileSlug || '',
+    shopDisplayName: user.shopDisplayName || user.shopName || user.name || 'MB Mitra Retailer',
+    businessCategory: user.businessCategory || user.userType || 'Retailer',
+    businessDescription: user.businessDescription || '',
+    shopLogo: user.shopLogo || '',
+    shopAddress: user.shopAddress || user.businessAddress || '',
+    shopPhone: user.shopPhone || '',
+    city: user.city || '',
+    state: user.state || '',
+    pincode: user.pincode || '',
+    publicProfileFields: (user.publicProfileFields || []).map((field) => ({
+        name: field.name,
+        value: field.value,
+    })),
+    socialLinks: {
+        whatsapp: user.socialLinks?.whatsapp || '',
+        facebook: user.socialLinks?.facebook || '',
+        instagram: user.socialLinks?.instagram || '',
+    },
+});
+
+router.get('/public-profile/slug/:slug', async (req, res) => {
+    try {
+        const slug = String(req.params.slug || '').trim().toLowerCase();
+        if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
+            return res.status(400).json({ success: false, message: 'Invalid shop profile link.' });
+        }
+
+        const user = await User.findOne({ publicProfileSlug: slug })
+            .select('userId retailerId shopDisplayName shopName name businessCategory userType businessDescription shopLogo shopAddress shopPhone city state pincode socialLinks publicProfileFields publicProfileSlug');
+        if (!user) {
+            return res.status(404).json({ success: false, message: 'Retailer profile not found.' });
+        }
+
+        return res.json({ success: true, publicProfile: buildPublicRetailerProfile(user) });
+    } catch (error) {
+        console.error('GET /api/users/public-profile/slug/:slug error:', error);
+        return res.status(500).json({ success: false, message: 'Failed to load public profile.' });
+    }
+});
+
 router.get('/public-profile/:retailerId', async (req, res) => {
     try {
         const rawId = String(req.params.retailerId || '').trim();
@@ -1387,29 +1588,17 @@ router.get('/public-profile/:retailerId', async (req, res) => {
                 { userId: rawId },
                 { retailerId: rawId },
             ],
-        }).select('userId retailerId shopDisplayName shopName name businessCategory userType businessDescription shopLogo city state socialLinks status');
+        }).select('userId retailerId shopDisplayName shopName name businessCategory userType businessDescription shopLogo shopAddress shopPhone city state pincode socialLinks publicProfileFields publicProfileSlug status');
 
         if (!user) {
             return res.status(404).json({ success: false, message: 'Retailer profile not found.' });
         }
 
-        return res.json({
-            success: true,
-            publicProfile: {
-                retailerId: user.userId,
-                shopDisplayName: user.shopDisplayName || user.shopName || user.name || 'MB Mitra Retailer',
-                businessCategory: user.businessCategory || user.userType || 'Retailer',
-                businessDescription: user.businessDescription || '',
-                shopLogo: user.shopLogo || '',
-                city: user.city || '',
-                state: user.state || '',
-                socialLinks: {
-                    whatsapp: user.socialLinks?.whatsapp || '',
-                    facebook: user.socialLinks?.facebook || '',
-                    instagram: user.socialLinks?.instagram || '',
-                },
-            },
-        });
+        if (!user.publicProfileSlug) {
+            ensurePublicProfileSlug(user);
+            await user.save();
+        }
+        return res.json({ success: true, publicProfile: buildPublicRetailerProfile(user) });
     } catch (error) {
         console.error('GET /api/users/public-profile/:retailerId error:', error);
         return res.status(500).json({ success: false, message: 'Failed to load public profile.' });

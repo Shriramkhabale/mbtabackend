@@ -128,9 +128,28 @@ const userSchema = new mongoose.Schema({
         type: String,
         default: ''
     },
+    retailerProfileImage: {
+        type: String,
+        default: ''
+    },
     businessDescription: {
         type: String,
         default: ''
+    },
+    publicProfileSlug: {
+        type: String,
+        unique: true,
+        sparse: true,
+        trim: true,
+        lowercase: true
+    },
+    publicProfileFields: {
+        type: [{
+            _id: false,
+            name: { type: String, required: true, trim: true, maxlength: 50 },
+            value: { type: String, required: true, trim: true, maxlength: 250 }
+        }],
+        default: []
     },
     socialLinks: {
         whatsapp: { type: String, default: '' },

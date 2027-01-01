@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "nodemon index.js",
-    "test": "node --test routes/etdsRoutes.test.js routes/statusApiRoutes.test.js routes/marketplaceRoutes.test.js test/cloudinaryConfig.test.js test/a1topupService.test.js test/a1planService.test.js test/jobsHelpers.test.js test/userOtpRoutes.test.js test/employeePhotoUploadRoutes.test.js test/toolOutputStorage.test.js"
+    "test": "node --test routes/etdsRoutes.test.js routes/statusApiRoutes.test.js routes/marketplaceRoutes.test.js test/cloudinaryConfig.test.js test/a1topupService.test.js test/a1planService.test.js test/jobsHelpers.test.js test/userOtpRoutes.test.js test/employeePhotoUploadRoutes.test.js test/toolOutputStorage.test.js test/userProfileRoutes.test.js test/publicShopProfileRoutes.test.js"
   },
   "keywords": [],
   "author": "",
