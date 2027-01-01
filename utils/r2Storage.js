@@ -1,4 +1,10 @@
-const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+const {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
+  ListObjectsV2Command,
+} = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const multer = require('multer');
 
@@ -133,6 +139,38 @@ async function deleteObjectFromR2(key) {
   return { deleted: true, key };
 }
 
+async function purgeExpiredObjectsFromR2(prefix, maxAgeMs, now = Date.now()) {
+  if (!prefix) throw new Error('R2 object prefix is required.');
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
+    throw new Error('A non-negative R2 object retention period is required.');
+  }
+
+  const client = getR2Client();
+  const bucket = process.env.R2_BUCKET_NAME.trim();
+  let continuationToken;
+  let deletedCount = 0;
+
+  do {
+    const page = await client.send(new ListObjectsV2Command({
+      Bucket: bucket,
+      Prefix: prefix,
+      ContinuationToken: continuationToken,
+    }));
+
+    for (const object of page.Contents || []) {
+      const modifiedAt = object.LastModified ? new Date(object.LastModified).getTime() : NaN;
+      if (object.Key && Number.isFinite(modifiedAt) && now - modifiedAt >= maxAgeMs) {
+        await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: object.Key }));
+        deletedCount += 1;
+      }
+    }
+
+    continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (continuationToken);
+
+  return deletedCount;
+}
+
 /**
  * Creates a multer memory-storage middleware respecting size and file-type limits.
  */
@@ -152,5 +190,6 @@ module.exports = {
   getObjectFromR2,
   getPresignedDownloadUrl,
   deleteObjectFromR2,
+  purgeExpiredObjectsFromR2,
   createR2MemoryUpload,
 };

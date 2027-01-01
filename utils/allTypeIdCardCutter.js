@@ -2,7 +2,7 @@ const { PDFDocument } = require('pdf-lib');
 const { PDFParse } = require('pdf-parse');
 const {
   parseIncomingPdf,
-  saveTempOutput,
+  saveToolOutput,
   resolveOutputDimensions,
   generateA4CardGridLayout,
   CR80_WIDTH_PT,
@@ -175,7 +175,7 @@ async function callAllTypeIdCardCutterAi(options = {}) {
 
   // 6. Save output PDF
   const outputPdfBytes = await destDoc.save();
-  const tempFile = saveTempOutput(outputPdfBytes, 'pdf', 'all_id_card_cutter', userId);
+  const tempFile = await saveToolOutput(outputPdfBytes, 'pdf', 'all_id_card_cutter', userId);
 
   return {
     status: 'Success',

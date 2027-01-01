@@ -6,31 +6,8 @@ const Tool = require('../models/Tool');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
 const SidebarMenu = require('../models/SidebarMenu');
-const { cloudinary } = require('../cloudinaryConfig');
 const verifyRetailer = require('../middleware/verifyRetailer');
-
-// Helper to resolve a public HTTPS URL for third-party tool APIs
-const resolvePublicFileUrl = async (fileUrl, fileData) => {
-  if (fileUrl && typeof fileUrl === 'string' && fileUrl.startsWith('http')) {
-    return fileUrl;
-  }
-  if (fileData && typeof fileData === 'string') {
-    if (fileData.startsWith('http')) {
-      return fileData;
-    }
-    // If it's a data URL, upload to Cloudinary to obtain a public URL
-    if (fileData.startsWith('data:')) {
-      if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) {
-        const uploadResult = await cloudinary.uploader.upload(fileData, {
-          folder: 'samples/mb_mitra/tools',
-          resource_type: 'auto'
-        });
-        return uploadResult.secure_url;
-      }
-    }
-  }
-  return null;
-};
+const { getObjectFromR2, deleteObjectFromR2 } = require('../utils/r2Storage');
 
 const getBackgroundRemoverOutputUrl = (apiResponse) => {
   const outputKeys = [
@@ -1132,7 +1109,12 @@ router.get('/download/:filename', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid file name requested.' });
     }
 
-    const { verifyDownloadToken, verifyFileOwnership, TEMP_DIR } = require('../utils/toolHelpers');
+    const {
+      verifyDownloadToken,
+      verifyFileOwnership,
+      getToolOutputStorageMode,
+      TEMP_DIR
+    } = require('../utils/toolHelpers');
     const { verifySessionToken } = require('../utils/sessionToken');
 
     let authorizedUserId = null;
@@ -1177,7 +1159,45 @@ router.get('/download/:filename', async (req, res) => {
     }
 
     const filePath = path.join(TEMP_DIR, safeFileName);
-    if (!fs.existsSync(filePath)) {
+    let fileStream;
+    let contentType;
+    if (fs.existsSync(filePath)) {
+      fileStream = fs.createReadStream(filePath);
+    } else if (getToolOutputStorageMode() === 'r2') {
+      const key = `tool-results/${safeFileName}`;
+      let storedFile;
+      try {
+        storedFile = await getObjectFromR2(key);
+      } catch (err) {
+        if (err.name === 'NoSuchKey' || err.$metadata?.httpStatusCode === 404) {
+          return res.status(404).json({
+            success: false,
+            message: 'File not found or has expired after retention period.'
+          });
+        }
+        throw err;
+      }
+
+      const expiresAt = Number(storedFile.metadata.tooloutputexpiresat);
+      if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+        await deleteObjectFromR2(key);
+        return res.status(404).json({
+          success: false,
+          message: 'File not found or has expired after retention period.'
+        });
+      }
+
+      const storedUserId = storedFile.metadata.tooloutputuserid;
+      const authorizedSafeUserId = String(authorizedUserId).replace(/[^a-zA-Z0-9_-]/g, '');
+      if (storedUserId && storedUserId !== authorizedSafeUserId) {
+        return res.status(403).json({
+          success: false,
+          message: "Forbidden: You do not have permission to access another user's generated document."
+        });
+      }
+      fileStream = storedFile.body;
+      contentType = storedFile.contentType;
+    } else {
       return res.status(404).json({
         success: false,
         message: 'File not found or has expired after retention period.'
@@ -1195,7 +1215,7 @@ router.get('/download/:filename', async (req, res) => {
       '.jpeg': 'image/jpeg',
       '.txt': 'text/plain; charset=utf-8'
     };
-    const contentType = contentTypes[ext] || 'application/octet-stream';
+    contentType = contentType || contentTypes[ext] || 'application/octet-stream';
 
     // Set secure response headers
     res.setHeader('Content-Type', contentType);
@@ -1207,11 +1227,18 @@ router.get('/download/:filename', async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
 
     // Stream file to client
-    const fileStream = fs.createReadStream(filePath);
+    fileStream.on('error', (err) => {
+      console.error('Secure Download Stream Error:', err.message);
+      if (!res.headersSent) {
+        res.status(500).json({ success: false, message: 'Failed to stream tool output.' });
+      } else {
+        res.destroy(err);
+      }
+    });
     fileStream.pipe(res);
   } catch (err) {
     console.error('Secure Download Error:', err.message);
-    res.status(500).json({ success: false, message: 'Failed to process download request.' });
+    res.status(500).json({ success: false, message: err.message || 'Failed to process download request.' });
   }
 });
 

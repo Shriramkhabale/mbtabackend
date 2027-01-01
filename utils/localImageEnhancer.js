@@ -10,7 +10,7 @@
 
 const path = require('path');
 const fs = require('fs');
-const { saveTempOutput, runPythonWorker, resolveOutputDimensions } = require('./toolHelpers');
+const { saveToolOutput, runPythonWorker, resolveOutputDimensions } = require('./toolHelpers');
 
 const PY_SCRIPT = path.join(__dirname, 'local_image_enhancer.py');
 
@@ -79,7 +79,7 @@ async function enhanceImageLocal(imageBuffer, options = {}, userId = 'retailer')
     throw new Error('Image enhancement produced no output.');
   }
 
-  const saved = saveTempOutput(outBuffer, extension, 'enhanced_image', user);
+  const saved = await saveToolOutput(outBuffer, extension, 'enhanced_image', user);
 
   return {
     success: true,

@@ -10,7 +10,7 @@
 
 const path = require('path');
 const fs = require('fs');
-const { saveTempOutput, runPythonWorker, resolveOutputDimensions } = require('./toolHelpers');
+const { saveToolOutput, runPythonWorker, resolveOutputDimensions } = require('./toolHelpers');
 
 const PY_SCRIPT = path.join(__dirname, 'local_bg_remover.py');
 
@@ -118,8 +118,8 @@ async function removeBackgroundLocal(imageBuffer, options = {}, userId = 'retail
     actualHeightPx = outBuffer.readUInt32BE(20);
   }
 
-  // Save to temp output with secure HMAC token
-  const saved = saveTempOutput(outBuffer, outputExt, 'bg_removed', user);
+  // Persist the output using the configured private storage and signed download token.
+  const saved = await saveToolOutput(outBuffer, outputExt, 'bg_removed', user);
 
   return {
     success: true,
