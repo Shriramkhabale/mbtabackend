@@ -3,6 +3,12 @@ const router = express.Router();
 const mongoose = require('mongoose');
 const Task = require('../models/Task');
 const Employee = require('../models/Employee');
+const {
+  TaskConfig,
+  DEFAULT_TASK_CATEGORIES,
+  DEFAULT_TASK_STATUSES,
+  DEFAULT_DYNAMIC_FIELDS_BY_CATEGORY
+} = require('../models/TaskConfig');
 const { getNextTaskId } = require('../models/Counter');
 const { logEmployeeActivity } = require('../models/EmployeeActivity');
 
@@ -87,15 +93,178 @@ router.get('/employees', async (req, res) => {
     const retailerId = getReqRetailerId(req);
     const employees = await Employee.find({
       retailerId,
-      status: 'Active'
+      status: { $nin: ['Inactive', 'inactive', 'Suspended', 'suspended', 'Deleted', 'deleted'] }
     })
       .select('employeeUid fullName mobileNumber designation department status')
       .sort({ fullName: 1 })
       .lean();
 
-    res.json({ success: true, employees });
+    res.json({ success: true, source: req.query.source || 'profile', employees });
   } catch (err) {
     console.error('Error fetching employees for task assignment:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Helper: Normalize legacy status keys ('On Hold', 'on_hold', 'on-hold') to 'Pending'
+function isLegacyOnHold(val) {
+  const lower = String(val || '').trim().toLowerCase();
+  return lower === 'on hold' || lower === 'on_hold' || lower === 'on-hold';
+}
+
+function normalizeStatusName(status) {
+  const s = String(status || '').trim();
+  if (!s) return 'Not Started';
+  return isLegacyOnHold(s) ? 'Pending' : s;
+}
+
+// Helper: Safely sanitize dynamicFields (guards against null, arrays, Mongo '$' / '.' key injection)
+function sanitizeDynamicFields(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || '').trim();
+    if (!key || key.startsWith('$') || key.includes('.') || key === '__proto__' || key === 'constructor') continue;
+    if (v === undefined || v === null) continue;
+    clean[key] = typeof v === 'string' ? v.trim() : (typeof v === 'number' || typeof v === 'boolean' ? String(v) : '');
+  }
+  return clean;
+}
+
+// Helper: Fetch or seed retailer's TaskConfig safely (handles missing dynamic schemas)
+async function getOrSeedTaskConfig(retailerId) {
+  let config = await TaskConfig.findOne({ retailerId });
+  if (!config) {
+    config = await TaskConfig.create({
+      retailerId,
+      categories: [...DEFAULT_TASK_CATEGORIES],
+      statuses: DEFAULT_TASK_STATUSES.map(s => ({ ...s })),
+      dynamicFieldsByCategory: { ...DEFAULT_DYNAMIC_FIELDS_BY_CATEGORY }
+    });
+  }
+  // Normalize any legacy 'On Hold' / 'on_hold' status entry to 'Pending'
+  let modified = false;
+  if (Array.isArray(config.statuses)) {
+    const seen = new Set();
+    const normalizedStatuses = [];
+    for (const s of config.statuses) {
+      if (!s) continue;
+      const obj = typeof s.toObject === 'function' ? s.toObject() : { ...s };
+      if (isLegacyOnHold(obj.value) || isLegacyOnHold(obj.label)) {
+        modified = true;
+        obj.value = 'Pending';
+        obj.label = 'Pending';
+        obj.icon = obj.icon || '⏳';
+      }
+      if (!obj.value || seen.has(obj.value)) {
+        modified = true;
+        continue;
+      }
+      seen.add(obj.value);
+      normalizedStatuses.push(obj);
+    }
+    config.statuses = normalizedStatuses;
+  }
+  if (!config.dynamicFieldsByCategory || typeof config.dynamicFieldsByCategory !== 'object' || Array.isArray(config.dynamicFieldsByCategory)) {
+    config.dynamicFieldsByCategory = {};
+    modified = true;
+  }
+  if (modified) {
+    config.markModified('dynamicFieldsByCategory');
+    await config.save();
+  }
+  return config;
+}
+
+// ======================================================================
+// 1b. GET /api/crm/tasks/config - Categories, custom statuses & dynamic fields
+// ======================================================================
+router.get('/config', async (req, res) => {
+  try {
+    const retailerId = getReqRetailerId(req);
+    const config = await getOrSeedTaskConfig(retailerId);
+    res.json({
+      success: true,
+      config: {
+        retailerId: config.retailerId,
+        categories: Array.isArray(config.categories) && config.categories.length > 0 ? config.categories : DEFAULT_TASK_CATEGORIES,
+        statuses: Array.isArray(config.statuses) && config.statuses.length > 0 ? config.statuses : DEFAULT_TASK_STATUSES,
+        dynamicFieldsByCategory: config.dynamicFieldsByCategory || {}
+      }
+    });
+  } catch (err) {
+    console.error('Error fetching task config:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ======================================================================
+// 1c. PUT /api/crm/tasks/config - Update categories, statuses & per-type fields
+// ======================================================================
+router.put('/config', async (req, res) => {
+  try {
+    const retailerId = getReqRetailerId(req);
+    const config = await getOrSeedTaskConfig(retailerId);
+    const { categories, statuses, dynamicFieldsByCategory } = req.body;
+
+    if (Array.isArray(categories)) {
+      const cleaned = Array.from(new Set(categories.map(c => String(c || '').trim()).filter(Boolean)));
+      if (cleaned.length > 0) config.categories = cleaned;
+    }
+
+    if (Array.isArray(statuses)) {
+      const cleaned = statuses
+        .filter(s => s && (s.value || s.label))
+        .map(s => {
+          const rawVal = String(s.value || s.label).trim();
+          const val = isLegacyOnHold(rawVal) ? 'Pending' : rawVal;
+          const lbl = isLegacyOnHold(rawVal) ? 'Pending' : String(s.label || val).trim();
+          return {
+            value: val,
+            label: lbl,
+            color: String(s.color || '#64748b').trim(),
+            bg: String(s.bg || '#f1f5f9').trim(),
+            icon: String(s.icon || '📌').trim()
+          };
+        });
+      // Deduplicate by value
+      const seen = new Set();
+      const deduped = cleaned.filter(s => {
+        if (seen.has(s.value)) return false;
+        seen.add(s.value);
+        return true;
+      });
+      if (deduped.length > 0) config.statuses = deduped;
+    }
+
+    if (dynamicFieldsByCategory && typeof dynamicFieldsByCategory === 'object' && !Array.isArray(dynamicFieldsByCategory)) {
+      const sanitized = {};
+      for (const [catName, fields] of Object.entries(dynamicFieldsByCategory)) {
+        const cleanCat = String(catName || '').trim();
+        if (!cleanCat || !Array.isArray(fields)) continue;
+        sanitized[cleanCat] = fields
+          .filter(f => f && f.label && String(f.label).trim())
+          .map((f, idx) => {
+            const label = String(f.label).trim();
+            const key = String(f.key || label.toLowerCase().replace(/[^a-z0-9]+/g, '_')).trim() || `field_${idx}`;
+            return {
+              key,
+              label,
+              type: ['text', 'date', 'number', 'select', 'textarea'].includes(f.type) ? f.type : 'text',
+              placeholder: String(f.placeholder || '').trim(),
+              required: Boolean(f.required),
+              options: Array.isArray(f.options) ? f.options.map(o => String(o).trim()).filter(Boolean) : []
+            };
+          });
+      }
+      config.dynamicFieldsByCategory = sanitized;
+      config.markModified('dynamicFieldsByCategory');
+    }
+
+    await config.save();
+    res.json({ success: true, message: 'Task configuration saved.', config });
+  } catch (err) {
+    console.error('Error saving task config:', err);
     res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -174,6 +343,9 @@ router.get('/calendar', async (req, res) => {
     const todayStr = getTodayString();
     const enrichedTasks = tasks.map(t => ({
       ...t,
+      workStatus: normalizeStatusName(t.workStatus),
+      rawWorkStatus: t.workStatus,
+      dynamicFields: (t.dynamicFields && typeof t.dynamicFields === 'object') ? t.dynamicFields : {},
       isOverdue: Boolean(t.dueDate && t.dueDate < todayStr && !['Completed', 'Cancelled'].includes(t.workStatus))
     }));
 
@@ -252,11 +424,12 @@ router.get('/stats', async (req, res) => {
       const isOverdue = Boolean(task.dueDate && task.dueDate < todayStr && !['Completed', 'Cancelled'].includes(task.workStatus));
       if (isOverdue) overdueTasks++;
 
-      if (task.workStatus === 'Completed') completedTasks++;
-      else if (task.workStatus === 'In Progress') inProgressTasks++;
-      else if (task.workStatus === 'On Hold') onHoldTasks++;
-      else if (task.workStatus === 'Not Started') notStartedTasks++;
-      else if (task.workStatus === 'Cancelled') cancelledTasks++;
+      const normStatus = normalizeStatusName(task.workStatus);
+      if (normStatus === 'Completed') completedTasks++;
+      else if (normStatus === 'In Progress') inProgressTasks++;
+      else if (normStatus === 'Pending') onHoldTasks++;
+      else if (normStatus === 'Not Started') notStartedTasks++;
+      else if (normStatus === 'Cancelled') cancelledTasks++;
 
       if (priorityDistribution[task.priority] !== undefined) {
         priorityDistribution[task.priority]++;
@@ -308,6 +481,24 @@ router.get('/stats', async (req, res) => {
       completionRate: e.totalAssigned > 0 ? Math.round((e.completed / e.totalAssigned) * 100) : 0
     })).sort((a, b) => b.totalAssigned - a.totalAssigned);
 
+    const statusBreakdown = {
+      'Not Started': notStartedTasks,
+      'In Progress': inProgressTasks,
+      'Pending': onHoldTasks,
+      'On Hold': onHoldTasks,
+      'Completed': completedTasks,
+      'Cancelled': cancelledTasks
+    };
+    allTasks.forEach(task => {
+      const normalized = normalizeStatusName(task.workStatus);
+      if (statusBreakdown[normalized] === undefined) {
+        statusBreakdown[normalized] = 0;
+      }
+      if (!['Not Started', 'In Progress', 'Pending', 'Completed', 'Cancelled'].includes(normalized)) {
+        statusBreakdown[normalized] += 1;
+      }
+    });
+
     const statsObj = {
       total: totalTasks,
       completed: completedTasks,
@@ -318,13 +509,7 @@ router.get('/stats', async (req, res) => {
       overdue: overdueTasks,
       cancelled: cancelledTasks,
       completionRate: completionPercentage,
-      statusBreakdown: {
-        'Not Started': notStartedTasks,
-        'In Progress': inProgressTasks,
-        'On Hold': onHoldTasks,
-        'Completed': completedTasks,
-        'Cancelled': cancelledTasks
-      },
+      statusBreakdown,
       priorityBreakdown: priorityDistribution,
       categoryBreakdown: categoryDistribution,
       employeePerformance: employeeStats
@@ -396,7 +581,8 @@ router.get('/', async (req, res) => {
       } else if (view === 'assigned') {
         filter.$or = [
           { assignmentType: 'employee' },
-          { 'assignedEmployees.0': { $exists: true } }
+          { 'assignedEmployees.0': { $exists: true } },
+          { operatedByUid: { $regex: '-EMP' } }
         ];
       }
 
@@ -418,11 +604,13 @@ router.get('/', async (req, res) => {
 
     const todayStr = getTodayString();
 
-    // Status or View filter logic
+    // Status or View filter logic (maps legacy 'On Hold' to 'Pending')
     if (view === 'completed' || status === 'Completed') {
       filter.workStatus = 'Completed';
-    } else if (view === 'pending' || status === 'Pending') {
-      filter.workStatus = { $in: ['Not Started', 'In Progress', 'On Hold'] };
+    } else if (view === 'pending') {
+      filter.workStatus = { $nin: ['Completed', 'Cancelled'] };
+    } else if (isLegacyOnHold(status) || status === 'Pending') {
+      filter.workStatus = { $in: ['Pending', 'On Hold', 'on_hold', 'on-hold', 'ON HOLD'] };
     } else if (view === 'in_progress' || status === 'In Progress') {
       filter.workStatus = 'In Progress';
     } else if (view === 'overdue' || status === 'Overdue') {
@@ -485,6 +673,9 @@ router.get('/', async (req, res) => {
 
     const enrichedTasks = tasks.map(t => ({
       ...t,
+      workStatus: normalizeStatusName(t.workStatus),
+      rawWorkStatus: t.workStatus,
+      dynamicFields: (t.dynamicFields && typeof t.dynamicFields === 'object') ? t.dynamicFields : {},
       isOverdue: Boolean(t.dueDate && t.dueDate < todayStr && !['Completed', 'Cancelled'].includes(t.workStatus))
     }));
 
@@ -504,14 +695,21 @@ router.get('/', async (req, res) => {
 
     const assignedTasksCountFilter = actor.role === 'employee'
       ? { ...baseCountFilter, $or: [{ 'createdBy.uid': actor.uid }, { createdByUid: actor.uid }] }
-      : { ...baseCountFilter, $or: [{ assignmentType: 'employee' }, { 'assignedEmployees.0': { $exists: true } }] };
+      : {
+          ...baseCountFilter,
+          $or: [
+            { assignmentType: 'employee' },
+            { 'assignedEmployees.0': { $exists: true } },
+            { operatedByUid: { $regex: '-EMP' } }
+          ]
+        };
 
     const [allCount, myCount, assignedCount, compCount, pendCount, inProgCount, ovCount] = await Promise.all([
       Task.countDocuments(baseCountFilter),
       Task.countDocuments(myTasksCountFilter),
       Task.countDocuments(assignedTasksCountFilter),
       Task.countDocuments({ ...baseCountFilter, workStatus: 'Completed' }),
-      Task.countDocuments({ ...baseCountFilter, workStatus: { $in: ['Not Started', 'In Progress', 'On Hold'] } }),
+      Task.countDocuments({ ...baseCountFilter, workStatus: { $nin: ['Completed', 'Cancelled'] } }),
       Task.countDocuments({ ...baseCountFilter, workStatus: 'In Progress' }),
       Task.countDocuments({ ...baseCountFilter, dueDate: { $lt: todayStr }, workStatus: { $nin: ['Completed', 'Cancelled'] } })
     ]);
@@ -558,7 +756,11 @@ router.post('/', async (req, res) => {
       assignmentType = 'myself',
       assignedEmployeeUids = [],
       notes = '',
-      reminderDateTime = ''
+      reminderDateTime = '',
+      workStatus: initialWorkStatus = 'Not Started',
+      dynamicFields = {},
+      operatedByUid = '',
+      operatedByName = ''
     } = req.body;
 
     if (!title || !title.trim()) {
@@ -631,6 +833,18 @@ router.post('/', async (req, res) => {
     // Generate atomic sequential Task ID
     const taskId = await getNextTaskId(retailerId);
 
+    // Snapshot operatedByName safely if only UID provided
+    let finalOperatedByUid = String(operatedByUid || '').trim();
+    let finalOperatedByName = String(operatedByName || '').trim();
+    if (finalOperatedByUid && !finalOperatedByName) {
+      if (finalOperatedByUid === retailerId) {
+        finalOperatedByName = 'Retailer';
+      } else {
+        const opEmp = await Employee.findOne({ retailerId, employeeUid: finalOperatedByUid }).select('fullName').lean();
+        finalOperatedByName = opEmp ? opEmp.fullName : finalOperatedByUid;
+      }
+    }
+
     const newTask = new Task({
       taskId,
       retailerId,
@@ -642,7 +856,10 @@ router.post('/', async (req, res) => {
       startTime,
       dueTime,
       priority,
-      workStatus: 'Not Started',
+      workStatus: normalizeStatusName(initialWorkStatus) || 'Not Started',
+      dynamicFields: sanitizeDynamicFields(dynamicFields),
+      operatedByUid: finalOperatedByUid,
+      operatedByName: finalOperatedByName,
       assignmentType: finalAssignmentType,
       assignedEmployees,
       assignedToName,
@@ -798,7 +1015,11 @@ router.put('/:id', async (req, res) => {
       assignmentType,
       assignedEmployeeUids,
       notes,
-      reminderDateTime
+      reminderDateTime,
+      dynamicFields,
+      operatedByUid,
+      operatedByName,
+      workStatus: updatedWorkStatus
     } = req.body;
 
     if (title && title.trim()) task.title = title.trim();
@@ -811,6 +1032,35 @@ router.put('/:id', async (req, res) => {
     if (priority) task.priority = priority;
     if (notes !== undefined) task.notes = notes;
     if (reminderDateTime !== undefined) task.reminderDateTime = reminderDateTime;
+    if (dynamicFields && typeof dynamicFields === 'object' && !Array.isArray(dynamicFields)) {
+      const existingSafe = sanitizeDynamicFields(task.dynamicFields);
+      const incomingSafe = sanitizeDynamicFields(dynamicFields);
+      task.dynamicFields = { ...existingSafe, ...incomingSafe };
+      task.markModified('dynamicFields');
+    }
+    if (operatedByUid !== undefined) task.operatedByUid = String(operatedByUid || '').trim();
+    if (operatedByName !== undefined) {
+      task.operatedByName = String(operatedByName || '').trim();
+    } else if (operatedByUid && task.operatedByUid && !task.operatedByName) {
+      const opEmp = await Employee.findOne({ retailerId, employeeUid: task.operatedByUid }).select('fullName').lean();
+      task.operatedByName = opEmp ? opEmp.fullName : task.operatedByUid;
+    }
+    if (updatedWorkStatus && String(updatedWorkStatus).trim()) {
+      const normalized = normalizeStatusName(updatedWorkStatus);
+      if (normalized !== normalizeStatusName(task.workStatus)) {
+        const oldSt = task.workStatus;
+        task.workStatus = normalized;
+        task.statusHistory.push({
+          fromStatus: oldSt,
+          toStatus: normalized,
+          changedAt: new Date(),
+          changedByUid: actor.uid,
+          changedByName: actor.name,
+          changedByRole: actor.role,
+          remarks: 'Updated via edit modal'
+        });
+      }
+    }
 
     // Handle reassignment (retailer or task creator)
     if (assignmentType) {
@@ -886,10 +1136,19 @@ router.patch('/:id/status', async (req, res) => {
     const actor = getReqActor(req);
     const id = req.params.id;
     const { workStatus, remarks = '' } = req.body;
+    const normalizedStatus = normalizeStatusName(workStatus);
 
-    const allowedStatuses = ['Not Started', 'In Progress', 'On Hold', 'Completed', 'Cancelled'];
-    if (!allowedStatuses.includes(workStatus)) {
-      return res.status(400).json({ success: false, message: `Invalid status. Must be one of: ${allowedStatuses.join(', ')}` });
+    const config = await getOrSeedTaskConfig(retailerId);
+    const configuredValues = (config.statuses || []).map(s => s.value);
+    const allowedStatuses = Array.from(new Set([
+      ...configuredValues,
+      ...DEFAULT_TASK_STATUSES.map(s => s.value),
+      'On Hold',
+      'on_hold',
+      'on-hold'
+    ]));
+    if (!normalizedStatus || !allowedStatuses.includes(normalizedStatus)) {
+      return res.status(400).json({ success: false, message: `Invalid status. Allowed: ${configuredValues.join(', ')}` });
     }
 
     const query = { retailerId };
@@ -930,9 +1189,9 @@ router.patch('/:id/status', async (req, res) => {
     }
 
     const oldStatus = task.workStatus;
-    task.workStatus = workStatus;
+    task.workStatus = normalizedStatus;
 
-    if (workStatus === 'Completed') {
+    if (normalizedStatus === 'Completed') {
       task.completedAt = new Date();
       task.completedBy = { uid: actor.uid, name: actor.name };
       task.completedByName = actor.name;
@@ -947,7 +1206,7 @@ router.patch('/:id/status', async (req, res) => {
 
     task.statusHistory.push({
       fromStatus: oldStatus,
-      toStatus: workStatus,
+      toStatus: normalizedStatus,
       changedAt: new Date(),
       changedByUid: actor.uid,
       changedByName: actor.name,
@@ -966,13 +1225,13 @@ router.patch('/:id/status', async (req, res) => {
         actionType: 'CRM_TASK_STATUS_UPDATE',
         actionLabel: 'Task Status Updated',
         module: 'CRM_TASK',
-        details: `Updated task "${task.title}" status from "${oldStatus}" to "${workStatus}". Remarks: ${remarks || 'None'}`
+        details: `Updated task "${task.title}" status from "${oldStatus}" to "${normalizedStatus}". Remarks: ${remarks || 'None'}`
       }).catch(e => console.warn('Activity log failed:', e.message));
     }
 
     res.json({
       success: true,
-      message: `Task status updated to "${workStatus}"`,
+      message: `Task status updated to "${normalizedStatus}"`,
       task
     });
   } catch (err) {

@@ -18,6 +18,8 @@ const marketplaceOrderSchema = new mongoose.Schema(
         lineTotal: { type: Number, required: true, min: 0 },
         sellerType: { type: String, default: 'ADMIN' },
         sellerUserId: { type: String, default: 'ADMIN' },
+        adminCommissionAmount: { type: Number, default: 0, min: 0 },
+        retailerPayout: { type: Number, default: 0, min: 0 },
       },
     ],
     subtotal: { type: Number, required: true, min: 0 },

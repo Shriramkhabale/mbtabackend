@@ -937,7 +937,14 @@ router.post('/profile/verify-password', async (req, res) => {
                     city: user.city || '',
                     state: user.state || '',
                     pincode: user.pincode || '',
+                    shopPhone: user.shopPhone || '',
                     shopLogo: user.shopLogo || '',
+                    businessDescription: user.businessDescription || '',
+                    socialLinks: {
+                        whatsapp: user.socialLinks?.whatsapp || '',
+                        facebook: user.socialLinks?.facebook || '',
+                        instagram: user.socialLinks?.instagram || '',
+                    },
                 },
                 businessGst: {
                     companyName: user.shopDisplayName || user.shopName || user.name || 'Not Available',
@@ -1191,9 +1198,13 @@ router.put('/profile', (req, res) => {
             const city = cleanStr(req.body?.city, 80);
             const state = cleanStr(req.body?.state, 80);
             const pincode = cleanStr(req.body?.pincode, 12);
+            const shopPhone = cleanStr(req.body?.shopPhone, 15);
 
             if (pincode !== undefined && pincode !== '' && !/^\d{6}$/.test(pincode)) {
                 return res.status(400).json({ success: false, message: 'Pincode must be a valid 6-digit number.' });
+            }
+            if (shopPhone !== undefined && shopPhone !== '' && !/^\d{10}$/.test(shopPhone)) {
+                return res.status(400).json({ success: false, message: 'Shop Contact Phone must be a valid 10-digit number.' });
             }
 
             if (shopDisplayName !== undefined) user.shopDisplayName = shopDisplayName;
@@ -1202,6 +1213,7 @@ router.put('/profile', (req, res) => {
             if (city !== undefined) user.city = city;
             if (state !== undefined) user.state = state;
             if (pincode !== undefined) user.pincode = pincode;
+            if (shopPhone !== undefined) user.shopPhone = shopPhone;
 
             if (req.file) {
                 const buf = req.file.buffer;
@@ -1245,6 +1257,7 @@ router.put('/profile', (req, res) => {
                         city: user.city,
                         state: user.state,
                         pincode: user.pincode,
+                        shopPhone: user.shopPhone,
                         shopLogo: user.shopLogo,
                     },
                 }
@@ -1279,6 +1292,128 @@ router.put('/profile', (req, res) => {
             return res.status(500).json({ success: false, message: error.message || 'Failed to update profile.' });
         }
     });
+});
+
+// Helper: normalize and validate WhatsApp link or phone number
+const normalizeWhatsAppLink = (raw) => {
+    const val = String(raw || '').trim();
+    if (!val) return { ok: true, value: '' };
+    const digitsOnly = val.replace(/[\s+\-()]/g, '');
+    if (/^\d{10,15}$/.test(digitsOnly)) {
+        const normalized = digitsOnly.length === 10 ? `91${digitsOnly}` : digitsOnly;
+        return { ok: true, value: `https://wa.me/${normalized}` };
+    }
+    try {
+        const parsed = new URL(val);
+        if (parsed.protocol === 'https:' && (parsed.hostname === 'wa.me' || parsed.hostname === 'api.whatsapp.com')) {
+            return { ok: true, value: parsed.toString() };
+        }
+    } catch {
+        // invalid URL
+    }
+    return { ok: false, message: 'Enter a valid 10-digit WhatsApp number or https://wa.me/... link.' };
+};
+
+// Helper: validate HTTPS-only social URL
+const validateHttpsSocialUrl = (raw, label) => {
+    const val = String(raw || '').trim();
+    if (!val) return { ok: true, value: '' };
+    try {
+        const parsed = new URL(val);
+        if (parsed.protocol === 'https:') {
+            return { ok: true, value: parsed.toString() };
+        }
+    } catch {
+        // invalid URL
+    }
+    return { ok: false, message: `${label} must be a valid https:// URL.` };
+};
+
+// PUT /api/users/profile/sharing — Update retailer's own public profile sharing settings
+router.put('/profile/sharing', async (req, res) => {
+    try {
+        const session = await getUserSession(req);
+        if (!session || !session.userId) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+
+        const user = await User.findOne({ userId: session.userId });
+        if (!user) {
+            return res.status(404).json({ success: false, message: 'User not found.' });
+        }
+
+        const businessDescription = String(req.body?.businessDescription || '').trim().slice(0, 500);
+        const waCheck = normalizeWhatsAppLink(req.body?.whatsapp);
+        if (!waCheck.ok) return res.status(400).json({ success: false, message: waCheck.message });
+
+        const fbCheck = validateHttpsSocialUrl(req.body?.facebook, 'Facebook URL');
+        if (!fbCheck.ok) return res.status(400).json({ success: false, message: fbCheck.message });
+
+        const igCheck = validateHttpsSocialUrl(req.body?.instagram, 'Instagram URL');
+        if (!igCheck.ok) return res.status(400).json({ success: false, message: igCheck.message });
+
+        user.businessDescription = businessDescription;
+        user.socialLinks = {
+            whatsapp: waCheck.value,
+            facebook: fbCheck.value,
+            instagram: igCheck.value,
+        };
+        await user.save();
+
+        return res.json({
+            success: true,
+            message: 'Profile sharing settings saved successfully.',
+            sharing: {
+                businessDescription: user.businessDescription,
+                socialLinks: user.socialLinks,
+            },
+        });
+    } catch (error) {
+        console.error('PUT /api/users/profile/sharing error:', error);
+        return res.status(500).json({ success: false, message: 'Failed to save profile sharing settings.' });
+    }
+});
+
+// GET /api/users/public-profile/:retailerId — Public-safe digital business card data
+router.get('/public-profile/:retailerId', async (req, res) => {
+    try {
+        const rawId = String(req.params.retailerId || '').trim();
+        if (!rawId) {
+            return res.status(400).json({ success: false, message: 'Retailer ID is required.' });
+        }
+
+        const user = await User.findOne({
+            $or: [
+                { userId: rawId },
+                { retailerId: rawId },
+            ],
+        }).select('userId retailerId shopDisplayName shopName name businessCategory userType businessDescription shopLogo city state socialLinks status');
+
+        if (!user) {
+            return res.status(404).json({ success: false, message: 'Retailer profile not found.' });
+        }
+
+        return res.json({
+            success: true,
+            publicProfile: {
+                retailerId: user.userId,
+                shopDisplayName: user.shopDisplayName || user.shopName || user.name || 'MB Mitra Retailer',
+                businessCategory: user.businessCategory || user.userType || 'Retailer',
+                businessDescription: user.businessDescription || '',
+                shopLogo: user.shopLogo || '',
+                city: user.city || '',
+                state: user.state || '',
+                socialLinks: {
+                    whatsapp: user.socialLinks?.whatsapp || '',
+                    facebook: user.socialLinks?.facebook || '',
+                    instagram: user.socialLinks?.instagram || '',
+                },
+            },
+        });
+    } catch (error) {
+        console.error('GET /api/users/public-profile/:retailerId error:', error);
+        return res.status(500).json({ success: false, message: 'Failed to load public profile.' });
+    }
 });
 
 module.exports = router;

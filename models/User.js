@@ -128,6 +128,15 @@ const userSchema = new mongoose.Schema({
         type: String,
         default: ''
     },
+    businessDescription: {
+        type: String,
+        default: ''
+    },
+    socialLinks: {
+        whatsapp: { type: String, default: '' },
+        facebook: { type: String, default: '' },
+        instagram: { type: String, default: '' }
+    },
     businessCategory: {
         type: String,
         default: ''
@@ -162,6 +171,10 @@ const userSchema = new mongoose.Schema({
         required: false
     },
     profilePassword: {
+        type: String,
+        default: ''
+    },
+    shopPhone: {
         type: String,
         default: ''
     },

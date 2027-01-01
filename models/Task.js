@@ -59,9 +59,23 @@ const TaskSchema = new mongoose.Schema({
   },
   workStatus: {
     type: String,
-    enum: ['Not Started', 'In Progress', 'On Hold', 'Completed', 'Cancelled'],
     default: 'Not Started',
+    trim: true,
     index: true
+  },
+  dynamicFields: {
+    type: mongoose.Schema.Types.Mixed,
+    default: {}
+  },
+  operatedByUid: {
+    type: String,
+    default: '',
+    trim: true
+  },
+  operatedByName: {
+    type: String,
+    default: '',
+    trim: true
   },
   assignmentType: {
     type: String,
