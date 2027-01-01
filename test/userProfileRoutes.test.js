@@ -74,6 +74,7 @@ test('PUT /api/users/profile security & validation', async (t) => {
     panNumber: 'ABCDE1234F',
     walletBalance: 500,
     shopLogo: 'https://res.cloudinary.com/demo/image/upload/old.png',
+    retailerProfileImage: 'https://res.cloudinary.com/demo/image/upload/old-profile.png',
     async save() { return this; },
   };
   const fd3 = new FormData();
@@ -106,17 +107,34 @@ test('PUT /api/users/profile security & validation', async (t) => {
   // 6. Valid PNG upload + legacy Cloudinary logo is never deleted
   const fd6 = new FormData();
   fd6.append('shopLogo', new Blob([validPng], { type: 'image/png' }), 'logo.png');
+  fd6.append('retailerProfileImage', new Blob([validPng], { type: 'image/png' }), 'retailer-profile.png');
   const r6 = await fetch(base, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: fd6 });
   assert.equal(r6.status, 200);
-  assert.equal(s3Calls.filter((c) => c.name === 'PutObjectCommand').length, 1);
+  const uploadedImages = s3Calls.filter((c) => c.name === 'PutObjectCommand');
+  assert.equal(uploadedImages.length, 2);
+  assert.notEqual(uploadedImages[0].input.Key, uploadedImages[1].input.Key);
+  assert.equal(uploadedImages.some((c) => c.input.Key.startsWith('mbta/shop-logos/')), true);
+  assert.equal(uploadedImages.some((c) => c.input.Key.startsWith('mbta/retailer-profile-images/')), true);
+  const updatedProfile = await r6.json();
+  assert.notEqual(updatedProfile.shopProfile.shopLogo, updatedProfile.retailerProfileImage);
   assert.equal(s3Calls.filter((c) => c.name === 'DeleteObjectCommand').length, 0);
 
-  // 7. Failed DB update cleans up newly uploaded R2 object
-  failDatabaseUpdate = true;
+  // 7. Updating the retailer photo alone removes only the previous retailer photo
   const fd7 = new FormData();
-  fd7.append('shopLogo', new Blob([validPng], { type: 'image/png' }), 'fail.png');
+  fd7.append('retailerProfileImage', new Blob([validPng], { type: 'image/png' }), 'new-retailer-profile.png');
   const r7 = await fetch(base, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: fd7 });
-  assert.equal(r7.status, 500);
-  assert.equal(s3Calls.filter((c) => c.name === 'DeleteObjectCommand').length, 1);
+  assert.equal(r7.status, 200);
+  const removedProfileAssets = s3Calls.filter((c) => c.name === 'DeleteObjectCommand');
+  assert.equal(removedProfileAssets.length, 1);
+  assert.equal(removedProfileAssets[0].input.Key.startsWith('mbta/retailer-profile-images/'), true);
+
+  // 8. Failed DB update cleans up newly uploaded R2 object
+  failDatabaseUpdate = true;
+  const deletesBeforeFailure = s3Calls.filter((c) => c.name === 'DeleteObjectCommand').length;
+  const fd8 = new FormData();
+  fd8.append('shopLogo', new Blob([validPng], { type: 'image/png' }), 'fail.png');
+  const r8 = await fetch(base, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: fd8 });
+  assert.equal(r8.status, 500);
+  assert.equal(s3Calls.filter((c) => c.name === 'DeleteObjectCommand').length, deletesBeforeFailure + 1);
 });
 
