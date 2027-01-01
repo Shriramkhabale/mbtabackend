@@ -4,6 +4,11 @@
  */
 
 async function sendCustomerOtpSms(mobile, otp) {
+  const otpCode = String(otp || '').trim();
+  if (!/^\d{6}$/.test(otpCode)) {
+    return { success: false, error: 'OTP must be a 6-digit code.' };
+  }
+
   const digits = String(mobile || '').replace(/\D/g, '');
   const cleanMobile = digits.length === 12 && digits.startsWith('91')
     ? digits.slice(2)
@@ -29,11 +34,12 @@ async function sendCustomerOtpSms(mobile, otp) {
     user: username,
     key: authkey,
     mobile: `+91${cleanMobile}`,
-    message: `Your Verification Code for login is ${otp}. - Expertskill Technology.`,
+    message: `Your Verification Code for login is ${otpCode}. - Expertskill Technology.`,
     accusage: '1',
     senderid: senderId
   });
-  const url = `https://mobicomm.dove-sms.com/submitsms.jsp?${params}`;
+  const query = params.toString().replace(/\+/g, '%20');
+  const url = `https://mobicomm.dove-sms.com//submitsms.jsp?${query}`;
 
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(8000) });

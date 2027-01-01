@@ -15,9 +15,11 @@ test('login OTP works in explicit development mode but never exposes OTP in prod
   const originalFindOne = User.findOne;
   const originalFetch = global.fetch;
   let smsRequests = 0;
+  let smsUrl = '';
   global.fetch = (...args) => {
     if (String(args[0]).startsWith('https://mobicomm.dove-sms.com/')) {
       smsRequests += 1;
+      smsUrl = String(args[0]);
       return Promise.resolve({
         ok: true,
         status: 200,
@@ -93,6 +95,17 @@ test('login OTP works in explicit development mode but never exposes OTP in prod
   assert.equal(liveData.success, true);
   assert.equal('developmentOtp' in liveData, false);
   assert.equal(smsRequests, 1);
+  const submittedUrl = new URL(smsUrl);
+  assert.equal(submittedUrl.pathname, '//submitsms.jsp');
+  assert.equal(submittedUrl.searchParams.get('user'), 'test-user');
+  assert.equal(submittedUrl.searchParams.get('key'), 'test-key');
+  assert.equal(submittedUrl.searchParams.get('mobile'), '+917020181674');
+  assert.equal(submittedUrl.searchParams.get('accusage'), '1');
+  assert.equal(submittedUrl.searchParams.get('senderid'), 'TESTID');
+  assert.match(
+    submittedUrl.searchParams.get('message'),
+    /^Your Verification Code for login is \d{6}\. - Expertskill Technology\.$/
+  );
 
   delete process.env.DOVE_SMS_USER;
   delete process.env.DOVE_SMS_KEY;
