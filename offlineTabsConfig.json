@@ -532,5 +532,37 @@
         "options": []
       }
     ]
+  },
+  {
+    "id": "offline_rehan",
+    "label": "rehan",
+    "icon": "📁",
+    "fee": 5,
+    "badge": "Manual Processing",
+    "description": "",
+    "fields": [
+      {
+        "name": "name_4734",
+        "label": "name",
+        "type": "text",
+        "placeholder": "",
+        "icon": "📝",
+        "required": false,
+        "hidden": false,
+        "gridSpan": 1,
+        "options": []
+      },
+      {
+        "name": "email_6294",
+        "label": "email",
+        "type": "email",
+        "placeholder": "",
+        "icon": "📝",
+        "required": false,
+        "hidden": false,
+        "gridSpan": 1,
+        "options": []
+      }
+    ]
   }
 ]
