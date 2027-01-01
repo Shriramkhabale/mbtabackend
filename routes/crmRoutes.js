@@ -130,17 +130,6 @@ const DEFAULT_CRM_CARDS = [
     isActive: true,
     order: 5
   },
-  {
-    cardId: 'employee_management',
-    title: 'Employee Management',
-    subtitle: 'Manage employees, assign service permissions, provide login access, and track employee activities.',
-    icon: '👔',
-    badge: 'Employees',
-    color: '#6366f1',
-    url: '/crm/employee-management',
-    isActive: true,
-    order: 6
-  }
 ];
 
 async function seedDefaultCardsIfEmpty() {
@@ -156,7 +145,7 @@ router.get('/cards', async (req, res) => {
   try {
     await seedDefaultCardsIfEmpty();
     const cards = await CrmCard.find().sort({ order: 1, createdAt: 1 });
-    res.json(cards);
+    res.json(cards.filter((card) => card.cardId !== 'employee_management'));
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -1137,29 +1126,82 @@ router.post('/customers/:customerUid/bills', async (req, res) => {
   }
 });
 
-// GET /api/crm/customers/:customerUid/bills - List bills for customer
+// GET /api/crm/customers/:customerUid/bills - List bills for customer (includes Fast Entry QENT- records)
 router.get('/customers/:customerUid/bills', async (req, res) => {
   try {
-    const bills = await CustomerBill.find({ customerUid: req.params.customerUid }).sort({ billDate: -1 });
-    res.json({ success: true, bills });
+    const customerUid = req.params.customerUid;
+    const retailerId = getReqRetailerId(req);
+    const { CrmQuickEntry } = require('../models/CrmBilling');
+
+    const [bills, quickEntries] = await Promise.all([
+      CustomerBill.find({ customerUid }).sort({ billDate: -1 }).lean(),
+      CrmQuickEntry.find({ retailerId, customerUid, direction: 'in' }).sort({ entryDate: -1 }).lean()
+    ]);
+
+    const mappedQuickBills = quickEntries.map((q) => ({
+      billNumber: q.entryId,
+      customerUid: q.customerUid,
+      customerName: q.customerName || 'As a Customer',
+      customerMobile: q.customerMobile || '',
+      workId: q.entryId,
+      workDescription: q.workName || q.categoryName || 'Service',
+      amount: Number(q.amountCharged || q.totalAmount || 0),
+      totalAmount: Number(q.totalAmount || q.amountCharged || 0),
+      billDate: q.entryDate,
+      pdfUrl: `/api/crm/bills/${q.entryId}/pdf`
+    }));
+
+    const combined = [...bills, ...mappedQuickBills].sort(
+      (a, b) => new Date(b.billDate) - new Date(a.billDate)
+    );
+
+    res.json({ success: true, bills: combined });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
 });
 
-// GET /api/crm/bills/:billNumber/pdf - View / Download preserved PDF bill
+// GET /api/crm/bills/:billNumber/pdf - View / Download preserved PDF bill (supports Fast Entry QENT- bills too)
 router.get('/bills/:billNumber/pdf', async (req, res) => {
   try {
-    const bill = await CustomerBill.findOne({ billNumber: req.params.billNumber });
-    if (!bill) {
-      return res.status(404).json({ success: false, message: 'Bill record not found.' });
-    }
+    let bill = await CustomerBill.findOne({ billNumber: req.params.billNumber });
+    let filePath = '';
 
-    let filePath = path.join(__dirname, '..', bill.pdfUrl.replace(/^\//, ''));
-    if (!fs.existsSync(filePath)) {
-      // Regenerate if file was pruned from disk
-      const pdfResult = await generateCustomerBillPdf(bill);
+    if (!bill) {
+      const { CrmQuickEntry } = require('../models/CrmBilling');
+      const quick = await CrmQuickEntry.findOne({ entryId: req.params.billNumber }).lean();
+      if (!quick) {
+        return res.status(404).json({ success: false, message: 'Bill record not found.' });
+      }
+      const amt = Number(quick.totalAmount || quick.amountCharged || 0);
+      const quickBillObj = {
+        billNumber: quick.entryId,
+        customerUid: quick.customerUid || 'WALK-IN',
+        customerName: quick.customerName || 'As a Customer',
+        customerMobile: quick.customerMobile || '',
+        customerEmail: '',
+        workId: quick.entryId,
+        workDescription: `${quick.workName || quick.categoryName || 'Service'}${quick.gstEnabled ? ` (incl. GST ${quick.gstRate}%)` : ''}`,
+        amount: Number(quick.amountCharged || amt),
+        totalAmount: amt,
+        billDate: quick.entryDate || new Date(),
+        companyDetails: {
+          name: 'MB MITRA (MBTA Athani)',
+          tagline: 'Multi-Services & Retailer Digital Portal',
+          address: 'Main Road, Athani, Belagavi, Karnataka - 591304',
+          contact: '+91 98765 43210 / support@mbmitra.com'
+        }
+      };
+      const pdfResult = await generateCustomerBillPdf(quickBillObj);
       filePath = pdfResult.filePath;
+      bill = quickBillObj;
+    } else {
+      filePath = bill.pdfUrl ? path.join(__dirname, '..', bill.pdfUrl.replace(/^\//, '')) : '';
+      if (!filePath || !fs.existsSync(filePath)) {
+        // Regenerate if file was pruned from disk
+        const pdfResult = await generateCustomerBillPdf(bill);
+        filePath = pdfResult.filePath;
+      }
     }
 
     const isDownload = req.query.download === 'true' || req.query.download === '1';
@@ -1332,6 +1374,49 @@ router.get('/billbook/customers', async (req, res) => {
       };
     });
 
+    // Also merge Quick Entry / Fast Billing customers so newly added customers (e.g. Vijay Sharma) show immediately
+    const { CrmQuickEntry } = require('../models/CrmBilling');
+    const retailerId = getReqRetailerId(req);
+    const quickEntries = await CrmQuickEntry.find({ retailerId, direction: 'in' }).lean();
+
+    const mergedMap = new Map();
+    results.forEach(item => {
+      mergedMap.set(String(item.customerUid || item.customerName).toLowerCase(), { ...item });
+    });
+
+    for (const q of quickEntries) {
+      const key = String(q.customerUid || q.customerName || 'As a Customer').toLowerCase();
+      const amt = Number(q.totalAmount || q.amountCharged || 0);
+      const qDate = q.entryDate ? new Date(q.entryDate) : new Date();
+      if (!mergedMap.has(key)) {
+        mergedMap.set(key, {
+          customerUid: q.customerUid || `WALKIN-${(q.customerName || 'CUST').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8)}`,
+          customerName: q.customerName || 'As a Customer',
+          mobileNumber: q.customerMobile || '—',
+          email: '',
+          totalBills: 1,
+          totalWorks: 1,
+          totalRevenue: amt,
+          firstBillDate: qDate,
+          lastWorkDate: qDate,
+          latestBillDate: qDate
+        });
+      } else {
+        const rec = mergedMap.get(key);
+        rec.totalBills = (Number(rec.totalBills) || 0) + 1;
+        rec.totalWorks = (Number(rec.totalWorks) || 0) + 1;
+        rec.totalRevenue = Math.round(((Number(rec.totalRevenue) || 0) + amt) * 100) / 100;
+        if (!rec.mobileNumber || rec.mobileNumber === '—') rec.mobileNumber = q.customerMobile || '—';
+        if (!rec.firstBillDate || qDate < new Date(rec.firstBillDate)) rec.firstBillDate = qDate;
+        if (!rec.lastWorkDate || qDate > new Date(rec.lastWorkDate)) {
+          rec.lastWorkDate = qDate;
+          rec.latestBillDate = qDate;
+        }
+      }
+    }
+
+    results = Array.from(mergedMap.values()).sort((a, b) => (Number(b.totalRevenue) || 0) - (Number(a.totalRevenue) || 0));
+
     // Optional search filter
     if (search && search.trim()) {
       const q = search.trim().toLowerCase();
@@ -1359,8 +1444,18 @@ router.get('/billbook/customers/:customerUid', async (req, res) => {
   try {
     const { customerUid } = req.params;
 
+    const { CrmQuickEntry } = require('../models/CrmBilling');
+    const retailerId = getReqRetailerId(req);
     let customer = await Customer.findOne({ customerUid }).lean();
     const bills = await CustomerBill.find({ customerUid }).sort({ billDate: -1 }).lean();
+    const quickEntries = await CrmQuickEntry.find({
+      retailerId,
+      direction: 'in',
+      $or: [
+        { customerUid },
+        ...(customer ? [{ customerName: customer.customerName }] : [])
+      ]
+    }).sort({ entryDate: -1 }).lean();
 
     if (!customer && bills.length > 0) {
       customer = {
@@ -1369,18 +1464,50 @@ router.get('/billbook/customers/:customerUid', async (req, res) => {
         mobileNumber: bills[0].customerMobile,
         email: bills[0].customerEmail || ''
       };
+    } else if (!customer && quickEntries.length > 0) {
+      customer = {
+        customerUid,
+        customerName: quickEntries[0].customerName,
+        mobileNumber: quickEntries[0].customerMobile || '—',
+        email: ''
+      };
     }
 
-    if (!customer && bills.length === 0) {
+    if (!customer && bills.length === 0 && quickEntries.length === 0) {
       return res.status(404).json({ success: false, message: 'Customer records not found.' });
     }
 
-    const totalBills = bills.length;
-    const totalRevenue = bills.reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
-    const uniqueWorks = new Set(bills.map(b => b.workId));
+    const mappedQuickBills = quickEntries.map(q => ({
+      billNumber: q.entryId,
+      billDate: q.entryDate,
+      workId: q.entryId,
+      workDescription: q.workName || q.categoryName || 'Fast Entry',
+      amount: Number(q.totalAmount || q.amountCharged || 0),
+      totalAmount: Number(q.totalAmount || q.amountCharged || 0),
+      status: 'Paid',
+      pdfUrl: ''
+    }));
+
+    const combinedBills = [
+      ...bills.map(b => ({
+        billNumber: b.billNumber,
+        billDate: b.billDate,
+        workId: b.workId,
+        workDescription: b.workDescription,
+        amount: b.amount,
+        totalAmount: b.totalAmount,
+        status: 'Paid',
+        pdfUrl: b.pdfUrl
+      })),
+      ...mappedQuickBills
+    ].sort((a, b) => new Date(b.billDate) - new Date(a.billDate));
+
+    const totalBills = combinedBills.length;
+    const totalRevenue = combinedBills.reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
+    const uniqueWorks = new Set(combinedBills.map(b => b.workId));
     const totalWorks = uniqueWorks.size;
-    const firstBillDate = bills.length > 0 ? bills[bills.length - 1].billDate : null;
-    const latestBillDate = bills.length > 0 ? bills[0].billDate : null;
+    const firstBillDate = combinedBills.length > 0 ? combinedBills[combinedBills.length - 1].billDate : null;
+    const latestBillDate = combinedBills.length > 0 ? combinedBills[0].billDate : null;
 
     res.json({
       success: true,
@@ -1398,16 +1525,7 @@ router.get('/billbook/customers/:customerUid', async (req, res) => {
         firstBillDate,
         latestBillDate
       },
-      bills: bills.map(b => ({
-        billNumber: b.billNumber,
-        billDate: b.billDate,
-        workId: b.workId,
-        workDescription: b.workDescription,
-        amount: b.amount,
-        totalAmount: b.totalAmount,
-        status: 'Paid',
-        pdfUrl: b.pdfUrl
-      }))
+      bills: combinedBills
     });
   } catch (err) {
     console.error('BillBook customer detail error:', err);
@@ -1461,13 +1579,45 @@ router.get('/billbook/bills', async (req, res) => {
     }
 
     const bills = await CustomerBill.find(filter).sort({ billDate: -1 }).lean();
-    const totalAmount = bills.reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
 
-    res.json({
-      success: true,
-      count: bills.length,
-      totalAmount,
-      bills: bills.map(b => ({
+    // Also include Fast Entry cash-in bills so Bills tab stays 100% consistent with Cash Book, Transactions, Customers & PDF View
+    const { CrmQuickEntry } = require('../models/CrmBilling');
+    const retailerId = getReqRetailerId(req);
+    const quickFilter = { retailerId, direction: 'in' };
+    if (customerUid && customerUid.trim()) {
+      quickFilter.customerUid = customerUid.trim();
+    }
+    if (search && search.trim()) {
+      const regex = new RegExp(search.trim(), 'i');
+      quickFilter.$or = [
+        { entryId: regex },
+        { customerUid: regex },
+        { customerName: regex },
+        { workName: regex },
+        { categoryName: regex },
+        { customerMobile: regex }
+      ];
+    }
+    if (filter.billDate) {
+      quickFilter.entryDate = filter.billDate;
+    }
+
+    const quickEntries = await CrmQuickEntry.find(quickFilter).sort({ entryDate: -1 }).lean();
+    const mappedQuickBills = quickEntries.map(q => ({
+      billNumber: q.entryId,
+      billDate: q.entryDate,
+      customerUid: q.customerUid || 'WALK-IN',
+      customerName: q.customerName || 'As a Customer',
+      customerMobile: q.customerMobile || '',
+      workDescription: q.workName || q.categoryName || 'Service',
+      amount: Number(q.amountCharged || q.totalAmount || 0),
+      totalAmount: Number(q.totalAmount || q.amountCharged || 0),
+      status: 'Paid',
+      pdfUrl: `/api/crm/bills/${q.entryId}/pdf`
+    }));
+
+    const combinedBills = [
+      ...bills.map(b => ({
         billNumber: b.billNumber,
         billDate: b.billDate,
         customerUid: b.customerUid,
@@ -1478,7 +1628,17 @@ router.get('/billbook/bills', async (req, res) => {
         totalAmount: b.totalAmount,
         status: 'Paid',
         pdfUrl: b.pdfUrl
-      }))
+      })),
+      ...mappedQuickBills
+    ].sort((a, b) => new Date(b.billDate) - new Date(a.billDate));
+
+    const totalAmount = combinedBills.reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
+
+    res.json({
+      success: true,
+      count: combinedBills.length,
+      totalAmount,
+      bills: combinedBills
     });
   } catch (err) {
     console.error('BillBook all bills error:', err);
@@ -2531,10 +2691,85 @@ router.get('/billbook/transactions', async (req, res) => {
       }
     }
 
+    // Also merge CrmQuickEntry records into the Transactions tab so Fast Entry transactions always show!
+    const { CrmQuickEntry } = require('../models/CrmBilling');
+    const quickFilter = { retailerId, isHiddenFromList: { $ne: true } };
+    if (startDate || endDate) {
+      quickFilter.entryDate = {};
+      if (startDate) quickFilter.entryDate.$gte = new Date(startDate);
+      if (endDate) {
+        const end = new Date(endDate);
+        end.setHours(23, 59, 59, 999);
+        quickFilter.entryDate.$lte = end;
+      }
+    }
+    if (search && search.trim()) {
+      const q = search.trim();
+      quickFilter.$or = [
+        { entryId: { $regex: q, $options: 'i' } },
+        { customerName: { $regex: q, $options: 'i' } },
+        { customerMobile: { $regex: q, $options: 'i' } },
+        { customerUid: { $regex: q, $options: 'i' } },
+        { workName: { $regex: q, $options: 'i' } },
+        { categoryName: { $regex: q, $options: 'i' } },
+        { accountName: { $regex: q, $options: 'i' } }
+      ];
+    }
+    const quickEntries = (status && status !== 'ALL' && status !== 'Successful')
+      ? []
+      : await CrmQuickEntry.find(quickFilter).sort({ entryDate: -1, createdAt: -1 }).limit(Number(limit)).lean();
+
+    const quickRecords = quickEntries.map(q => {
+      const amt = Number(q.totalAmount || q.amountCharged || 0);
+      const isOut = q.direction === 'out';
+      return {
+        _id: q._id,
+        transactionId: q.entryId,
+        date: q.entryDate,
+        customerUid: q.customerUid || '—',
+        customerName: q.customerName || 'As a Customer',
+        mobileNumber: q.customerMobile || '—',
+        bankName: q.accountName || q.paymentMode || 'Cash Drawer',
+        transactionType: isOut ? 'Cash Out / Expense' : (q.workName || q.categoryName || 'Fast Entry'),
+        paymentMode: q.paymentMode || 'Cash',
+        cashReceived: !isOut && (q.accountKind === 'cash' || q.paymentMode === 'Cash') ? amt : 0,
+        amountDebited: isOut ? amt : 0,
+        amountCredited: !isOut ? amt : 0,
+        commission: !isOut ? (Number(q.profit) || 0) : 0,
+        netAmount: amt,
+        transactionStatus: 'Successful',
+        referenceNumber: q.referenceNumber || '—',
+        remarks: q.remarks || '',
+        createdByRole: q.createdByRole || 'retailer',
+        createdByName: q.operatedByName || q.createdByName || 'Retailer',
+        createdByUid: q.operatedByUid || q.createdByUid || ''
+      };
+    });
+
+    const combinedRecords = [...records, ...quickRecords].sort((a, b) => new Date(b.date) - new Date(a.date));
+
+    // Include quick entry movements in summary strip
+    for (const q of quickEntries) {
+      const amt = Number(q.totalAmount || q.amountCharged || 0);
+      const isOut = q.direction === 'out';
+      const isCash = q.accountKind === 'cash' || q.paymentMode === 'Cash';
+      if (isOut) {
+        totalAmountDebited += amt;
+        if (isCash) totalCashPaidOut += amt;
+        else totalOnlineTransferred += amt;
+      } else {
+        totalAmountCredited += amt;
+        totalCommission += (Number(q.profit) || 0);
+        netAmountTotal += amt;
+        if (isCash) totalCashReceived += amt;
+        else totalOnlineReceived += amt;
+      }
+    }
+
     res.json({
       success: true,
-      count: records.length,
-      records,
+      count: combinedRecords.length,
+      records: combinedRecords,
       ledger: {
         totalCashReceived,
         totalAmountDebited,
@@ -2593,8 +2828,27 @@ router.get('/billbook/profit-loss', async (req, res) => {
 
     const billingRevenue = bills.reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
 
-    // Total Income = Commission Earnings + Billing Revenue
-    const totalIncome = Math.round((commissionIncome + billingRevenue) * 100) / 100;
+    // 2b. Fast Entry / Quick Billing service revenue & backend-calculated profit (additive, backward-compatible)
+    const { CrmQuickEntry } = require('../models/CrmBilling');
+    const quickEntriesIn = await CrmQuickEntry.find({
+      retailerId,
+      direction: 'in',
+      entryDate: { $gte: startDate, $lte: endDate }
+    }).lean();
+    const quickEntriesOut = await CrmQuickEntry.find({
+      retailerId,
+      direction: 'out',
+      entryDate: { $gte: startDate, $lte: endDate }
+    }).lean();
+
+    const serviceRevenue = Math.round(quickEntriesIn.reduce((sum, e) => sum + (Number(e.totalAmount) || 0), 0) * 100) / 100;
+    const serviceCostFees = Math.round(quickEntriesIn.reduce((sum, e) => sum + (Number(e.costFee) || 0), 0) * 100) / 100;
+    const serviceProfit = Math.round(quickEntriesIn.reduce((sum, e) => sum + (Number(e.profit) || 0), 0) * 100) / 100;
+    const quickCashOutTotal = Math.round(quickEntriesOut.reduce((sum, e) => sum + (Number(e.totalAmount) || 0), 0) * 100) / 100;
+    const missingRateEntries = quickEntriesIn.filter(e => e.costFeeSource === 'missing').length;
+
+    // Total Income = Commission Earnings + Billing Revenue + Quick Service Profit
+    const totalIncome = Math.round((commissionIncome + billingRevenue + serviceProfit) * 100) / 100;
 
     // 3. Business Expenses in range
     const expenses = await BusinessExpense.find({
@@ -2602,7 +2856,7 @@ router.get('/billbook/profit-loss', async (req, res) => {
       expenseDate: { $gte: startDate, $lte: endDate }
     }).lean();
 
-    const totalExpenses = Math.round(expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0) * 100) / 100;
+    const totalExpenses = Math.round((expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0) + quickCashOutTotal) * 100) / 100;
 
     // 4. Net Profit / Loss Calculation
     let netProfit = 0;
@@ -2635,6 +2889,11 @@ router.get('/billbook/profit-loss', async (req, res) => {
         totalIncome,
         commissionIncome,
         billingRevenue,
+        serviceRevenue,
+        serviceCostFees,
+        serviceProfit,
+        quickCashOutTotal,
+        missingRateEntries,
         totalExpenses,
         netProfit,
         netLoss,
@@ -2642,6 +2901,7 @@ router.get('/billbook/profit-loss', async (req, res) => {
         lossPercentage,
         transactionsCount: transactions.length,
         billsCount: bills.length,
+        quickEntriesCount: quickEntriesIn.length,
         expensesCount: expenses.length
       },
       incomeBreakdown: {
@@ -2649,6 +2909,8 @@ router.get('/billbook/profit-loss', async (req, res) => {
         commissionAmount: commissionIncome,
         billsCount: bills.length,
         billsAmount: billingRevenue,
+        serviceCount: quickEntriesIn.length,
+        serviceAmount: serviceProfit,
         items: [
           ...transactions.map(t => ({
             id: t.transactionId,
@@ -2663,19 +2925,35 @@ router.get('/billbook/profit-loss', async (req, res) => {
             title: `Bill ${b.billNumber} (${b.customerName})`,
             amount: b.amount,
             date: b.billDate
+          })),
+          ...quickEntriesIn.map(e => ({
+            id: e.entryId,
+            type: 'Service Profit',
+            title: `${e.categoryName} (${e.customerName}) — ₹${e.amountCharged} − ₹${e.costFee} fee`,
+            amount: e.profit,
+            date: e.entryDate
           }))
         ]
       },
       expensesBreakdown: {
-        count: expenses.length,
+        count: expenses.length + quickEntriesOut.length,
         amount: totalExpenses,
-        items: expenses.map(e => ({
-          id: e.expenseId,
-          title: e.title,
-          category: e.category,
-          amount: e.amount,
-          date: e.expenseDate
-        }))
+        items: [
+          ...expenses.map(e => ({
+            id: e.expenseId,
+            title: e.title,
+            category: e.category,
+            amount: e.amount,
+            date: e.expenseDate
+          })),
+          ...quickEntriesOut.map(e => ({
+            id: e.entryId,
+            title: `${e.categoryName} (${e.customerName})`,
+            category: 'Cash Out',
+            amount: e.totalAmount,
+            date: e.entryDate
+          }))
+        ]
       }
     });
   } catch (err) {
@@ -2703,5 +2981,17 @@ router.use('/employee-activities', (req, res, next) => {
 // ======================================================================
 const taskRoutes = require('./taskRoutes');
 router.use('/tasks', taskRoutes);
+
+// ======================================================================
+// 9. BILLING ENHANCEMENTS: FAST ENTRY, CASH BOOK, WALLETS, CATEGORIES
+// ======================================================================
+const crmBillingRoutes = require('./crmBillingRoutes');
+router.use('/billing', crmBillingRoutes);
+
+// ======================================================================
+// 10. ENQUIRY / WALK-IN LEAD CAPTURE MODULE
+// ======================================================================
+const crmEnquiryRoutes = require('./crmEnquiryRoutes');
+router.use('/enquiries', crmEnquiryRoutes);
 
 module.exports = router;

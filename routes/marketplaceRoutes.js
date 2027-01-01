@@ -148,6 +148,14 @@ router.post('/orders/checkout', authenticateRetailer, async (req, res) => {
       const disc = Number(prod.discount || 0);
       const effectiveUnit = Math.max(0, unitPrice - disc);
       const lineTotal = effectiveUnit * qty;
+      let itemCommission = 0;
+      if (prod.sellerType === 'RETAILER') {
+        const cType = prod.commissionType === 'fixed' ? 'fixed' : 'percentage';
+        const cVal = Number(prod.commissionValue || 0);
+        const perUnitComm = cType === 'fixed' ? Math.min(cVal, effectiveUnit) : Number(((effectiveUnit * cVal) / 100).toFixed(2));
+        itemCommission = Number((perUnitComm * qty).toFixed(2));
+      }
+      const itemRetailerPayout = Number(Math.max(0, lineTotal - itemCommission).toFixed(2));
 
       subtotal += unitPrice * qty;
       discountTotal += disc * qty;
@@ -161,6 +169,8 @@ router.post('/orders/checkout', authenticateRetailer, async (req, res) => {
         lineTotal,
         sellerType: prod.sellerType,
         sellerUserId: prod.sellerUserId,
+        adminCommissionAmount: itemCommission,
+        retailerPayout: itemRetailerPayout,
       });
     }
 
@@ -310,23 +320,121 @@ router.get('/sell-requests/my', authenticateRetailer, async (req, res) => {
   }
 });
 
+// Retailer: My Earnings from settled paid orders
+router.get('/earnings/my', authenticateRetailer, async (req, res) => {
+  try {
+    const orders = await MarketplaceOrder.find({
+      paymentStatus: 'Paid',
+      orderStatus: { $nin: ['Cancelled', 'Refunded', 'Refund Pending'] },
+      'items.sellerUserId': req.retailer.userId,
+    })
+      .sort({ createdAt: -1 })
+      .lean();
+
+    let grossSales = 0;
+    let totalCommission = 0;
+    let netEarnings = 0;
+    const transactions = [];
+
+    for (const o of orders) {
+      for (const it of o.items || []) {
+        if (it.sellerUserId !== req.retailer.userId) continue;
+        const gross = Number(it.lineTotal || 0);
+        const comm = Number(it.adminCommissionAmount || 0);
+        const payout = Number(it.retailerPayout !== undefined ? it.retailerPayout : Math.max(0, gross - comm));
+        grossSales += gross;
+        totalCommission += comm;
+        netEarnings += payout;
+        transactions.push({
+          orderId: o.orderId,
+          orderDate: o.createdAt,
+          orderStatus: o.orderStatus,
+          paymentStatus: o.paymentStatus,
+          productTitle: it.title,
+          quantity: it.quantity,
+          grossAmount: gross,
+          adminCommission: comm,
+          retailerPayout: payout,
+        });
+      }
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        grossSales: Number(grossSales.toFixed(2)),
+        totalCommission: Number(totalCommission.toFixed(2)),
+        netEarnings: Number(netEarnings.toFixed(2)),
+        transactions,
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || 'Failed to load earnings.' });
+  }
+});
+
+const authenticateAdmin = async (req, res, next) => {
+  try {
+    const authorization = req.get('authorization') || '';
+    const match = /^Bearer\s+(.+)$/i.exec(authorization);
+    const session = match && verifySessionToken(match[1]);
+    if (session && session.userId) {
+      if (session.role !== 'admin') {
+        return res.status(403).json({ success: false, message: 'Admin access required.' });
+      }
+      req.admin = session;
+      return next();
+    }
+
+    const headerUserId = (req.get('x-user-id') || '').trim();
+    if (!headerUserId) {
+      return res.status(401).json({ success: false, message: 'Admin authentication required.' });
+    }
+    const adminUser = await User.findOne({ userId: headerUserId, role: 'admin' }).select('userId role').lean();
+    if (!adminUser) {
+      return res.status(403).json({ success: false, message: 'Admin access required.' });
+    }
+    req.admin = adminUser;
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+};
+
+router.use('/admin', authenticateAdmin);
+
 // Admin: Dashboard Stats
 router.get('/admin/stats', async (_req, res) => {
   try {
-    const [totalProducts, activeProducts, lowStockProducts, pendingSellRequests, totalOrders, pendingOrders, paidOrders] =
+    const [totalProducts, activeProducts, lowStockProducts, pendingSellRequests, rejectedProducts, totalOrders, pendingOrders, paidOrders] =
       await Promise.all([
         MarketplaceProduct.countDocuments(),
         MarketplaceProduct.countDocuments({ isActive: true, approvalStatus: 'Approved' }),
         MarketplaceProduct.countDocuments({ $expr: { $lte: ['$stock', '$minStockLevel'] } }),
         MarketplaceSellRequest.countDocuments({ status: 'Pending Review' }),
+        MarketplaceSellRequest.countDocuments({ status: 'Rejected' }),
         MarketplaceOrder.countDocuments(),
         MarketplaceOrder.countDocuments({ orderStatus: { $in: ['Pending Payment', 'Payment Confirmed', 'Processing', 'Packed'] } }),
-        MarketplaceOrder.find({ paymentStatus: 'Paid' }).select('finalAmount').lean(),
+        MarketplaceOrder.find({ paymentStatus: 'Paid', orderStatus: { $nin: ['Cancelled', 'Refunded', 'Refund Pending'] } }).select('finalAmount items').lean(),
       ]);
     const totalRevenue = paidOrders.reduce((sum, o) => sum + Number(o.finalAmount || 0), 0);
+    const totalCommissionEarned = paidOrders.reduce(
+      (sum, o) => sum + (o.items || []).reduce((s, it) => s + Number(it.adminCommissionAmount || 0), 0),
+      0
+    );
     return res.json({
       success: true,
-      data: { totalProducts, activeProducts, lowStockProducts, pendingSellRequests, totalOrders, pendingOrders, totalRevenue },
+      data: {
+        totalProducts,
+        activeProducts,
+        lowStockProducts,
+        pendingSellRequests,
+        rejectedProducts,
+        totalOrders,
+        pendingOrders,
+        totalRevenue: Number(totalRevenue.toFixed(2)),
+        totalCommissionEarned: Number(totalCommissionEarned.toFixed(2)),
+      },
     });
   } catch {
     return res.status(500).json({ success: false, message: 'Failed to load stats.' });
