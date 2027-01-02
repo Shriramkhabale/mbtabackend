@@ -3,6 +3,16 @@
  * Leverages the existing Dove SMS Gateway (Expertskill Technology)
  */
 
+function redactSmsDiagnostic(value, sensitiveValues) {
+  let diagnostic = String(value || '').replace(/[\r\n\t]+/g, ' ').trim();
+  for (const sensitiveValue of sensitiveValues.filter(Boolean)) {
+    for (const variant of [sensitiveValue, encodeURIComponent(sensitiveValue)]) {
+      diagnostic = diagnostic.split(variant).join('[redacted]');
+    }
+  }
+  return diagnostic.slice(0, 240);
+}
+
 async function sendCustomerOtpSms(mobile, otp) {
   const otpCode = String(otp || '').trim();
   if (!/^\d{6}$/.test(otpCode)) {
@@ -45,22 +55,35 @@ async function sendCustomerOtpSms(mobile, otp) {
     const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
     const text = await response.text();
     const isSuccess = response.ok && /success/i.test(text);
+    const error = isSuccess
+      ? null
+      : response.ok
+        ? text || 'SMS provider did not confirm delivery.'
+        : `SMS provider returned HTTP ${response.status}.`;
+    const diagnostic = error
+      ? redactSmsDiagnostic(error, [username, authkey, cleanMobile, `+91${cleanMobile}`, otpCode])
+      : undefined;
     return {
       success: isSuccess,
       rawResponse: text,
       code: isSuccess ? undefined : 'DELIVERY_REJECTED',
-      error: isSuccess
-        ? null
-        : response.ok
-          ? text || 'SMS provider did not confirm delivery.'
-          : `SMS provider returned HTTP ${response.status}.`
+      error,
+      diagnostic
     };
   } catch (err) {
-    console.error('Dove SMS API Error:', err.message);
+    const diagnostic = redactSmsDiagnostic(err.message, [
+      username,
+      authkey,
+      cleanMobile,
+      `+91${cleanMobile}`,
+      otpCode
+    ]);
+    console.error('Dove SMS API Error:', diagnostic);
     return {
       success: false,
       code: 'DELIVERY_ERROR',
-      error: err.message
+      error: err.message,
+      diagnostic
     };
   }
 }

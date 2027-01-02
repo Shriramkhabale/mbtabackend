@@ -16,6 +16,7 @@ test('login OTP works in explicit development mode but never exposes OTP in prod
   const originalFetch = global.fetch;
   let smsRequests = 0;
   let smsUrl = '';
+  let providerResponseText = 'Message submitted successfully';
   global.fetch = (...args) => {
     if (String(args[0]).startsWith('https://mobicomm.dove-sms.com/')) {
       smsRequests += 1;
@@ -23,7 +24,7 @@ test('login OTP works in explicit development mode but never exposes OTP in prod
       return Promise.resolve({
         ok: true,
         status: 200,
-        text: async () => 'Message submitted successfully',
+        text: async () => providerResponseText,
       });
     }
     return originalFetch(...args);
@@ -85,23 +86,36 @@ test('login OTP works in explicit development mode but never exposes OTP in prod
   assert.equal(verifyResponse.status, 200);
   assert.equal((await verifyResponse.json()).success, true);
 
-  process.env.NODE_ENV = 'production';
+  process.env.NODE_ENV = 'development';
+  process.env.OTP_DEV_MODE = 'false';
   process.env.DOVE_SMS_USER = 'test-user';
   process.env.DOVE_SMS_KEY = 'test-key';
   process.env.DOVE_SMS_SENDER_ID = 'TESTID';
+  providerResponseText = 'Invalid account test-user key=test-key recipient=+917020181674';
+  const rejectedResponse = await requestOtp();
+  const rejectedData = await rejectedResponse.json();
+  assert.equal(rejectedResponse.status, 502);
+  assert.match(rejectedData.diagnostic, /Invalid account/);
+  assert.doesNotMatch(rejectedData.diagnostic, /test-user|test-key|7020181674/);
+  assert.equal(smsRequests, 1);
+
+  providerResponseText = 'Message submitted successfully';
+  process.env.NODE_ENV = 'production';
+  process.env.DOVE_SMS_USER = 'Experts';
+  process.env.DOVE_SMS_SENDER_ID = 'EXTSKL';
   const liveResponse = await requestOtp();
   const liveData = await liveResponse.json();
   assert.equal(liveResponse.status, 200);
   assert.equal(liveData.success, true);
   assert.equal('developmentOtp' in liveData, false);
-  assert.equal(smsRequests, 1);
+  assert.equal(smsRequests, 2);
   const submittedUrl = new URL(smsUrl);
   assert.equal(submittedUrl.pathname, '//submitsms.jsp');
-  assert.equal(submittedUrl.searchParams.get('user'), 'test-user');
+  assert.equal(submittedUrl.searchParams.get('user'), 'Experts');
   assert.equal(submittedUrl.searchParams.get('key'), 'test-key');
   assert.equal(submittedUrl.searchParams.get('mobile'), '+917020181674');
   assert.equal(submittedUrl.searchParams.get('accusage'), '1');
-  assert.equal(submittedUrl.searchParams.get('senderid'), 'TESTID');
+  assert.equal(submittedUrl.searchParams.get('senderid'), 'EXTSKL');
   assert.match(
     submittedUrl.searchParams.get('message'),
     /^Your Verification Code for login is \d{6}\. - Expertskill Technology\.$/
@@ -115,5 +129,5 @@ test('login OTP works in explicit development mode but never exposes OTP in prod
   assert.equal(productionResponse.status, 502);
   assert.equal(productionData.success, false);
   assert.equal('developmentOtp' in productionData, false);
-  assert.equal(smsRequests, 1);
+  assert.equal(smsRequests, 2);
 });
