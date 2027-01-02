@@ -488,12 +488,20 @@ router.post('/send-otp', async (req, res) => {
         if (!developmentMode) {
             const smsResult = await sendCustomerOtpSms(mobile, serverOtp);
             if (!smsResult.success) {
-                console.error('[LOGIN OTP] SMS delivery failed:', smsResult.error);
+                console.error('[LOGIN OTP] SMS delivery failed:', {
+                    code: smsResult.code || 'UNKNOWN',
+                    diagnostic: smsResult.diagnostic || 'No provider diagnostic available.',
+                    nodeEnv: process.env.NODE_ENV || 'unset',
+                    otpDevMode: process.env.OTP_DEV_MODE || 'unset'
+                });
                 return res.status(502).json({
                     success: false,
                     message: smsResult.code === 'NOT_CONFIGURED'
                         ? 'OTP SMS is not configured. Contact support.'
-                        : 'Unable to send OTP by SMS. Please try again later.'
+                        : 'Unable to send OTP by SMS. Please try again later.',
+                    ...(process.env.NODE_ENV !== 'production' && smsResult.diagnostic
+                        ? { diagnostic: smsResult.diagnostic }
+                        : {})
                 });
             }
         }
